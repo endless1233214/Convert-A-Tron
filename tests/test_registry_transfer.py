@@ -37,7 +37,8 @@ def test_approval_is_bound_to_repository_owner_main_and_revision(monkeypatch):
         transfer_oci.validate_destination(transfer_oci.PRODUCTION, True, REVISION, update_latest=False)
 
 
-@pytest.mark.parametrize("error", [b"unauthorized: manifest unknown", b"connection reset", b"tls: unknown certificate"])
+@pytest.mark.parametrize("error", [b"reading manifest v1.0.0 in repo: unauthorized: manifest unknown",
+                                    b"connection reset", b"tls: unknown certificate"])
 def test_registry_lookup_fails_closed_except_missing_manifests(monkeypatch, error):
     command = []
 
@@ -49,6 +50,14 @@ def test_registry_lookup_fails_closed_except_missing_manifests(monkeypatch, erro
     with pytest.raises(RuntimeError, match="Could not verify"):
         transfer_oci.Registry(transfer_oci.PRODUCTION, rehearsal=False).read_manifest(":v1.0.0")
     assert "--tls-verify=true" in command
+
+
+@pytest.mark.parametrize("detail", ["manifest unknown", "name unknown: repository name not known to registry"])
+def test_manifest_absence_recognizes_skopeo_quoted_log(monkeypatch, detail):
+    stderr = f'time="2026-12-04T19:54:10Z" level=fatal msg="reading manifest v1.0.0 in repo: {detail}"\n'
+    monkeypatch.setattr(transfer_oci.subprocess, "run", lambda args, **kwargs:
+                        subprocess.CompletedProcess(args, 1, b"", stderr.encode()))
+    assert transfer_oci.Registry(transfer_oci.PRODUCTION, rehearsal=False).read_manifest(":v1.0.0") is None
 
 
 @pytest.mark.parametrize("conflict", [":v1.0.0", f":sha-{REVISION}"])

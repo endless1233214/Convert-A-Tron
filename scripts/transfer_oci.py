@@ -13,7 +13,10 @@ from scripts.oci_release import INDEX, MANIFEST, read_blob, read_json, require
 
 REPOSITORY = "endless1233214/Convert-A-Tron"
 PRODUCTION = "ghcr.io/endless1233214/convert-a-tron"
-MISSING_MANIFEST = re.compile(r"^.*(?:manifest unknown|name unknown)(?::[^\n]*)?$", re.IGNORECASE | re.MULTILINE)
+MISSING_MANIFEST = re.compile(
+    r'\breading manifest [^\r\n]+: (?:manifest unknown|name unknown)(?:: [^"\r\n]*)?"?[ \t]*$',
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 def raw_digest(data: bytes) -> str:
