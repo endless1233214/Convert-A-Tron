@@ -64,11 +64,16 @@ def disable_worker_network(*, retained_input: bool = False) -> None:
                          b"rt_tgsigqueueinfo"):
                 deny(name)
             # Landlock protects input bytes. Deny inode metadata changes for retained attempts.
-            for name in (b"chmod", b"fchmod", b"fchmodat", b"fchmodat2", b"chown", b"fchown",
-                         b"lchown", b"fchownat", b"utime", b"utimes", b"futimesat", b"utimensat",
+            for name in (b"fchmod", b"fchmodat", b"fchmodat2", b"fchown", b"fchownat", b"utimensat",
                          b"setxattr", b"lsetxattr", b"fsetxattr", b"removexattr", b"lremovexattr",
                          b"fremovexattr"):
                 deny(name)
+            machine = os.uname().machine
+            if machine == "x86_64":
+                for name in (b"chmod", b"chown", b"lchown", b"utime", b"utimes", b"futimesat"):
+                    deny(name)
+            elif machine != "aarch64":
+                raise RuntimeError("Retained-input seccomp policy is not qualified on this architecture")
         if seccomp.seccomp_load(context):
             raise RuntimeError("Could not activate worker isolation")
     finally:
