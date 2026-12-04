@@ -1,59 +1,198 @@
-name: Publish container image
+name: Qualify or approve container release
 
 on:
+  pull_request:
   push:
-    branches:
-      - main
-    tags:
-      - "v*"
+    branches: [main]
+  schedule:
+    - cron: "23 10 * * 0"
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Owner approval to publish after both candidates qualify
+        type: boolean
+        default: false
+      version:
+        description: Release version tag such as v0.3.1
+        type: string
+        default: ""
+      update_latest:
+        description: Also update the latest alias
+        type: boolean
+        default: false
 
-env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository_owner }}/convert-a-tron
+permissions:
+  contents: read
 
 jobs:
-  publish:
-    runs-on: ubuntu-latest
+  qualify:
+    name: Qualify Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Check out exact source revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
 
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.14"
+
+      - name: Set up Docker with the containerd image store
+        uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5
+        with:
+          daemon-config: '{"features":{"containerd-snapshotter":true}}'
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Build the candidate once
+        id: candidate
+        run: |
+          set -euo pipefail
+          revision=$(git rev-parse HEAD)
+          mkdir -p evidence candidate-layout
+          docker buildx build --pull --platform "linux/$ARCH" \
+            --label "org.opencontainers.image.revision=$revision" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --tag "convert-a-tron:qualified-$ARCH" --provenance=false --sbom=false \
+            --metadata-file evidence/build.json \
+            --output type=oci,dest=evidence/candidate.oci.tar .
+          tar -xf evidence/candidate.oci.tar -C candidate-layout
+          docker load --input evidence/candidate.oci.tar
+          expected=$(jq -er '."containerimage.digest"' evidence/build.json)
+          actual=$(docker image inspect --format '{{.Descriptor.Digest}}' "convert-a-tron:qualified-$ARCH")
+          test "$expected" = "$actual"
+          printf 'Linux %s candidate: `%s` from `%s`\n' "$ARCH" "$actual" "$revision" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up Trivy
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        with:
+          version: v0.76.2
+          cache: false
+
+      - name: Refresh vulnerability database and scan the OCI artifact
+        id: scan
+        run: |
+          set -euo pipefail
+          cache="$RUNNER_TEMP/convert-a-tron-trivy"
+          trivy --cache-dir "$cache" image --download-db-only --no-progress
+          trivy --cache-dir "$cache" version --format json > evidence/trivy-db.json
+          trivy --cache-dir "$cache" image --skip-db-update --ignorefile /dev/null \
+            --scanners vuln,secret --ignore-unfixed=false --format json \
+            --output "$RUNNER_TEMP/scan-raw.json" --input candidate-layout
+          jq 'del(.Results[]?.Secrets[]?.Match, .Results[]?.Secrets[]?.Code)' \
+            "$RUNNER_TEMP/scan-raw.json" > evidence/scan.json
+          trivy --cache-dir "$cache" image --format cyclonedx --output evidence/sbom.cdx.json --input candidate-layout
+          jq -r '.Results[] | .Vulnerabilities[]? | select(.Severity == "HIGH" or .Severity == "CRITICAL") |
+            [.Severity,.VulnerabilityID,.PkgName,.InstalledVersion,.FixedVersion] | @tsv' evidence/scan.json
+
+      - name: Test and audit dependencies
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check -r requirements-dev.txt pip-audit
+          python -m pip_audit -r requirements.txt --progress-spinner off --format json --output evidence/python-audit.json
+          docker run --rm --pull never --network none --entrypoint python "convert-a-tron:qualified-$ARCH" \
+            -c 'import json; from importlib.metadata import distributions; print(json.dumps(sorted([{"name": d.metadata["Name"], "version": d.version} for d in distributions()], key=lambda d: d["name"].lower())))' \
+            > evidence/installed-python.json
+          python -m pytest -q | tee evidence/regression.txt
+          docker compose -f docker-compose.yml config --quiet
+          docker compose -f compose.dockge.yml config --quiet
+          sh scripts/test_candidate.sh "convert-a-tron:qualified-$ARCH" | tee -a evidence/regression.txt
+          sh scripts/test_rollback.sh "convert-a-tron:qualified-$ARCH" "$ARCH" | tee -a evidence/regression.txt
+
+      - name: Require complete, passing evidence
+        run: python scripts/oci_release.py certify evidence candidate-layout "$(git rev-parse HEAD)" "$ARCH"
+
+      - name: Save scan, SBOM and test evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: qualification-${{ matrix.arch }}
+          path: |
+            evidence/*.json
+            evidence/*.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Save the qualified image for the release job
+        if: ${{ success() }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: candidate-${{ matrix.arch }}
+          path: |
+            evidence/candidate.oci.tar
+            evidence/qualification.json
+            evidence/scan.json
+            evidence/sbom.cdx.json
+            evidence/trivy-db.json
+            evidence/regression.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    name: Publish already-qualified manifests
+    needs: qualify
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.publish == true &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
+      needs.qualify.result == 'success'
+    runs-on: ubuntu-24.04
+    environment: ghcr-release
+    concurrency:
+      group: approved-ghcr-release
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
-
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Generate image tags and labels
-        id: meta
-        uses: docker/metadata-action@v6
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=ref,event=tag
-            type=sha
-
-      - name: Build and publish image
-        uses: docker/build-push-action@v7
+          python-version: "3.14"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          pattern: candidate-*
+          path: candidates
+      - name: Verify both bundles and assemble the OCI index
+        run: python scripts/oci_release.py assemble candidates release-layout "$GITHUB_SHA"
+      - name: Transfer without rebuilding
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          UPDATE_LATEST: ${{ inputs.update_latest }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/convert-a-tron"
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+          printf '%s' "$GHCR_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          digest=$(jq -er '.manifests[0].digest' release-layout/index.json)
+          tags=("$RELEASE_VERSION" "sha-$GITHUB_SHA")
+          if [[ "$UPDATE_LATEST" == true ]]; then tags+=(latest); fi
+          for tag in "${tags[@]}"; do
+            skopeo copy --all --preserve-digests --digestfile "$RUNNER_TEMP/published-digest" \
+              oci:release-layout:release "docker://$image:$tag"
+            test "$(cat "$RUNNER_TEMP/published-digest")" = "$digest"
+            printf 'Published `%s:%s@%s`\n' "$image" "$tag" "$digest" >> "$GITHUB_STEP_SUMMARY"

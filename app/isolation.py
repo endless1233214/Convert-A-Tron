@@ -1,0 +1,75 @@
+from __future__ import annotations
+
+import ctypes
+import errno
+import resource
+import socket
+import sys
+
+from . import config
+
+ALLOW = 0x7FFF0000
+DENY = 0x00050000 | errno.EPERM
+COMPARE_NE = 1
+
+
+class ArgumentComparison(ctypes.Structure):
+    _fields_ = [
+        ("argument", ctypes.c_uint),
+        ("operator", ctypes.c_int),
+        ("value", ctypes.c_uint64),
+        ("mask", ctypes.c_uint64),
+    ]
+
+
+def disable_worker_network() -> None:
+    """Install an inherited Linux filter before any conversion parser runs."""
+    seccomp = ctypes.CDLL("libseccomp.so.2")
+    seccomp.seccomp_init.argtypes = [ctypes.c_uint32]
+    seccomp.seccomp_init.restype = ctypes.c_void_p
+    seccomp.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
+    seccomp.seccomp_rule_add_array.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint,
+        ctypes.POINTER(ArgumentComparison),
+    ]
+    seccomp.seccomp_load.argtypes = [ctypes.c_void_p]
+    seccomp.seccomp_release.argtypes = [ctypes.c_void_p]
+    seccomp.seccomp_release.restype = None
+
+    context = seccomp.seccomp_init(ALLOW)
+    if not context:
+        raise RuntimeError("Could not initialize worker isolation")
+
+    def deny(name: bytes, *, unix_only: bool = False) -> None:
+        syscall = seccomp.seccomp_syscall_resolve_name(name)
+        if syscall < 0:
+            raise RuntimeError("Worker isolation syscall unavailable")
+        # Local IPC is used by LibreOffice. All other socket families are denied.
+        comparison = ArgumentComparison(0, COMPARE_NE, socket.AF_UNIX, 0) if unix_only else None
+        if seccomp.seccomp_rule_add_array(context, DENY, syscall, int(unix_only), comparison):
+            raise RuntimeError("Could not add a worker isolation rule")
+
+    try:
+        deny(b"socket", unix_only=True)
+        deny(b"socketpair", unix_only=True)
+        for name in (b"io_uring_setup", b"io_uring_enter", b"io_uring_register",
+                     b"setsid", b"setpgid", b"unshare", b"setns", b"ptrace",
+                     b"pidfd_getfd", b"process_vm_readv", b"process_vm_writev"):
+            deny(name)
+        if seccomp.seccomp_load(context):
+            raise RuntimeError("Could not activate worker isolation")
+    finally:
+        seccomp.seccomp_release(context)
+
+
+def configure_worker() -> None:
+    resource.setrlimit(resource.RLIMIT_CPU, (config.CONVERSION_TIMEOUT_SECONDS, config.CONVERSION_TIMEOUT_SECONDS))
+    output = config.MAX_OUTPUT_MB * config.MIB
+    resource.setrlimit(resource.RLIMIT_FSIZE, (output, output))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if sys.platform == "linux":
+        memory = config.WORKER_MEMORY_MB * config.MIB
+        resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
+        disable_worker_network()
+    elif config.REQUIRE_WORKER_ISOLATION:
+        raise RuntimeError("Worker isolation requires Linux")

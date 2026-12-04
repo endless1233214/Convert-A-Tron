@@ -7,8 +7,12 @@ services:
     ports:
       - "8080:8080"
     environment:
-      MAX_UPLOAD_MB: "500"
-      JOB_TTL_MINUTES: "60"
+      MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-500}"
+      MAX_REQUEST_MB: "${MAX_REQUEST_MB:-}"
+      MAX_FILES: "${MAX_FILES:-8}"
+      MAX_CONCURRENT_JOBS: "${MAX_CONCURRENT_JOBS:-1}"
+      CONVERSION_TIMEOUT_SECONDS: "${CONVERSION_TIMEOUT_SECONDS:-180}"
+      JOB_TTL_MINUTES: "${JOB_TTL_MINUTES:-60}"
       DATA_DIR: /data
     volumes:
       - convert-a-tron-data:/data
@@ -17,11 +21,9 @@ services:
     cap_drop:
       - ALL
     read_only: true
+    pids_limit: 256
     tmpfs:
       - /tmp:size=1G,mode=1777
-    deploy:
-      resources:
-        limits:
-          memory: 4G
+    mem_limit: 4g
 volumes:
   convert-a-tron-data:
