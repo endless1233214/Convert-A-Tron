@@ -15,12 +15,16 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from enum import IntEnum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import config
 from .execution import WORKER_ENV
 from .isolation import configure_worker, protect_worker_lifetime
 from .landlock import prctl
 from .worker_result import checked_fd, matches_output
+
+if TYPE_CHECKING:
+    from .recovery_fence import Lifetime
 
 POLL_SECONDS = 0.025
 START_SECONDS = 2.0
@@ -72,9 +76,11 @@ class Attempt:
         workspace.mkdir(mode=0o700)  # An existing attempt is never reused.
         return cls(workspace, source)
 
-    def start(self, entry: str, timeout: float, *, workspace_limit: tuple[int, int] | None = None) -> RunningAttempt:
-        """Start trusted application code identified by a dotted module and function."""
+    def start(self, lifetime: Lifetime, entry: str, timeout: float,
+              *, workspace_limit: tuple[int, int] | None = None) -> RunningAttempt:
+        """Start trusted application code under an open, dirty execution lifetime."""
         require_container_foreground()
+        lifetime.require_active()
         if _supervision_lost:
             raise RuntimeError("Execution supervisor failed; whole-container teardown is required")
         if self._started or self.retained_input.is_relative_to(self.path):

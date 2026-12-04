@@ -73,6 +73,11 @@ def run_suite(image: str, *, mount_source: bool = False) -> None:
         frozen(mounts)
         run(mounts, "reject")
 
+    with fixture_volumes(image) as (_, mounts):
+        assert "blocked competing or unauthorized dirty start" in run(mounts, "exec")
+        frozen(mounts)
+        print("PASS refused in-place exec with an active old worker tree", flush=True)
+
     with fixture_volumes(image) as (token, mounts):
         name = token + "-api"
         docker("run", *cmd(mounts, "api", "--detach", "--name", name))

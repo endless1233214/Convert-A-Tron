@@ -99,8 +99,8 @@ def exhaust(workspace: Path, source: Path) -> int:
     return 0
 
 
-def launch(path: Path, worker: str, timeout: float = 2):
-    return Attempt.create(path, ITEM).start(f"app.supervision_fixture:{worker}", timeout)
+def launch(lifetime: Lifetime, path: Path, worker: str, timeout: float = 2):
+    return Attempt.create(path, ITEM).start(lifetime, f"app.supervision_fixture:{worker}", timeout)
 
 
 def writing(path: Path) -> None:
@@ -131,7 +131,7 @@ def denied_publication(finished) -> None:
     raise AssertionError("Unfenced or unsuccessful output was offered")
 
 
-def suite() -> None:
+def suite(lifetime: Lifetime) -> None:
     ITEM.write_bytes(b"canonical")
     for name in ("sibling", "final"):
         folder = DATA / name
@@ -140,7 +140,7 @@ def suite() -> None:
     for name in ("credentials", "recover.json"):
         (CONTROL / name).write_bytes(b"private")
 
-    attempt = launch(WORK, "normal").wait()
+    attempt = launch(lifetime, WORK, "normal").wait()
     assert attempt.outcome is Outcome.SUCCESS
     with attempt.verified_result("png") as (fd, size, digest):
         assert os.read(fd, size) == PNG
@@ -165,16 +165,16 @@ def suite() -> None:
     except Exception as exc:
         assert getattr(exc, "status_code", None) == 503
 
-    failed = launch(DATA / "failed", "failure").wait()
+    failed = launch(lifetime, DATA / "failed", "failure").wait()
     assert failed.outcome is Outcome.FAILURE
     denied_publication(failed)
-    orphan = launch(DATA / "orphan", "descendants").wait()
+    orphan = launch(lifetime, DATA / "orphan", "descendants").wait()
     assert orphan.outcome is Outcome.SUCCESS
     reaped(DATA / "orphan")
 
     for name, expected in (("timeout", Outcome.TIMEOUT), ("cancel", Outcome.CANCELLED)):
         path = DATA / name
-        running = launch(path, "descendants", timeout=1.5)
+        running = launch(lifetime, path, "descendants", timeout=1.5)
         writing(path)
         if name == "cancel":
             running.cancel()
@@ -183,7 +183,7 @@ def suite() -> None:
         denied_publication(finished)
         reaped(path)
 
-    bounded = Attempt(Path("/bounded"), ITEM).start("app.supervision_fixture:exhaust", 2, workspace_limit=(65536, 32))
+    bounded = Attempt(Path("/bounded"), ITEM).start(lifetime, "app.supervision_fixture:exhaust", 2, workspace_limit=(65536, 32))
     assert bounded.wait().outcome is Outcome.SUCCESS
     (CONTROL / "after-exhaustion").write_text("independent control blocks and inodes")
     (CONTROL / "recover.json").unlink()
@@ -228,10 +228,10 @@ def main(mode: str) -> None:
                 raise AssertionError("Recovery or competing controller was accepted")
             if mode == "suite":
                 print(f"Landlock ABI {abi_version()} on {os.uname().machine}", flush=True)
-                suite()
-            elif mode in ("launcher", "api", "hold"):
+                suite(lifetime)
+            elif mode in ("launcher", "api", "hold", "exec"):
                 ITEM.write_bytes(b"canonical")
-                running = launch(WORK, "descendants", timeout=30)
+                running = launch(lifetime, WORK, "descendants", timeout=30)
                 writing(WORK)
                 if mode == "launcher":
                     os.kill(running.launcher.pid, signal.SIGKILL)
@@ -244,13 +244,17 @@ def main(mode: str) -> None:
                     except RuntimeError:
                         pass
                     try:
-                        launch(DATA / "after-loss", "failure")
+                        launch(lifetime, DATA / "after-loss", "failure")
                         raise AssertionError("New launch after supervision loss")
                     except RuntimeError:
                         pass
                     print("PASS launcher loss uncertainty prevents publication", flush=True)
                     # A dirty epoch must remain. This foreground process exits with Tini.
                     return
+                if mode == "exec":
+                    # Preserve the API PID and keep the old launcher paused during exec.
+                    os.kill(running.launcher.pid, signal.SIGSTOP)
+                    os.execv(sys.executable, [sys.executable, "-m", "app.supervision_fixture", "reject"])
                 if mode == "api":
                     print("PASS killing the foreground service with an active attempt", flush=True)
                     os.kill(os.getpid(), signal.SIGKILL)

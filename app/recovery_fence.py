@@ -53,6 +53,7 @@ class Lifetime:
     def __init__(self, root: int, state: dict):
         self._root = root
         self._state = state
+        self._active = True
 
     @classmethod
     @contextmanager
@@ -97,16 +98,25 @@ class Lifetime:
             if recovery:
                 os.unlink("recover.json", dir_fd=root)
                 os.fsync(root)
-            yield cls(root, state)
+            lifetime = cls(root, state)
+            try:
+                yield lifetime
+            finally:
+                lifetime._active = False
         finally:
             if lock is not None:
                 os.close(lock)
             os.close(root)
 
+    def require_active(self) -> None:
+        if not self._active:
+            raise RuntimeError("Execution lifetime is closed or clean")
+
     def finish(self) -> None:
         """Call only after every registered attempt and service writer is positively fenced."""
         from .supervision import require_quiescence
 
+        self.require_active()
         require_quiescence()
-        self._state["dirty"] = None
-        _save(self._root, self._state)
+        self._active = False
+        _save(self._root, {**self._state, "dirty": None})
