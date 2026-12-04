@@ -8,6 +8,7 @@ import shutil
 import time
 import uuid
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import anyio
@@ -15,7 +16,8 @@ from starlette.responses import JSONResponse
 
 from . import config
 
-UPLOAD_PATHS = {"/api/convert", "/api/strip-metadata", "/api/merge-pdf", "/api/pdf-to-images"}
+UPLOAD_PATHS = {"/api/convert", "/api/strip-metadata", "/api/merge-pdf", "/api/pdf-to-images", "/api/identify"}
+STAGED_PATHS = {("POST", "/api/staged/convert"), ("DELETE", "/api/staged")}
 JOB_NAME = re.compile(r"[a-f0-9]{32}")
 logger = logging.getLogger(__name__)
 
@@ -97,22 +99,36 @@ class JobAdmission:
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "").removeprefix(scope.get("root_path", ""))
-        if scope["type"] != "http" or scope["method"] != "POST" or path not in UPLOAD_PATHS:
+        if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        try:
-            self.slots.acquire_nowait()
-        except anyio.WouldBlock:
-            await JSONResponse({"detail": "All conversion slots are in use. Try again shortly."},
-                               status_code=429, headers={"Retry-After": "5"})(scope, receive, send)
+        method = scope["method"]
+        new_slot = method == "POST" and path in UPLOAD_PATHS
+        if not new_slot and (method, path) not in STAGED_PATHS:
+            await self.app(scope, receive, send)
             return
         state = scope.setdefault("state", {})
+        if new_slot:
+            borrower = object()
+            try:
+                self.slots.acquire_on_behalf_of_nowait(borrower)
+            except anyio.WouldBlock:
+                await JSONResponse({"detail": "All conversion slots are in use. Try again shortly."},
+                                   status_code=429, headers={"Retry-After": "5"})(scope, receive, send)
+                return
+            state["slot_release"] = partial(self.slots.release_on_behalf_of, borrower)
         try:
             await self.app(scope, receive, send)
+        except BaseException:
+            if rollback := state.pop("rollback_stage", None):
+                with anyio.CancelScope(shield=True):
+                    await rollback()
+            raise
         finally:
             try:
                 if job := state.pop("conversion_job", None):
                     with anyio.CancelScope(shield=True):
                         await anyio.to_thread.run_sync(job.close)
             finally:
-                self.slots.release()
+                if release := state.pop("slot_release", None):
+                    release()

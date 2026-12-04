@@ -149,6 +149,38 @@ def test_every_direct_pair(fixtures, spec, output):
         assert 0.2 <= float(probe["format"]["duration"]) <= 1.0
 
 
+@pytest.mark.parametrize("spec", FORMAT_SPECS, ids=lambda spec: spec.slug)
+def test_every_supported_input_by_content(fixtures, spec):
+    with httpx.Client(base_url=BASE_URL, timeout=40) as client:
+        reply = client.post("/api/identify", files={"file": ("wrong.unrelated", fixtures[spec.slug], "text/plain")})
+        assert reply.status_code == 200, reply.text
+        data = reply.json()
+        assert data["format"] == spec.slug and data["status"] == "identified", data
+        assert data["warning"] and set(spec.outputs) == {edge["destination"] for edge in data["options"]}
+        assert client.delete("/api/staged", headers={"Authorization": "Bearer " + data["upload_token"]}).status_code == 204
+
+
+def test_video_without_audio_and_container_without_video(fixtures):
+    docker("ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=blue:s=64x48:r=10:d=0.5",
+           "-an", "-c:v", "libx264", "-threads", "1", f"{FIXTURES}/silent.mp4")
+    docker("ffmpeg", "-nostdin", "-v", "error", "-y", "-i", f"{FIXTURES}/sample.wav",
+           "-c:a", "aac", f"{FIXTURES}/audio-only.mp4")
+    for fixture, expected, has_video, has_audio in (
+        ("silent.mp4", "mp4", True, False), ("audio-only.mp4", "m4a", False, True),
+    ):
+        with httpx.Client(base_url=BASE_URL, timeout=40) as client:
+            response = client.post("/api/identify", files={"file": ("extensionless", load(fixture))})
+            data = response.json()
+            assert data["format"] == expected, data
+            assert data["characteristics"]["has_video"] is has_video
+            assert data["characteristics"]["has_audio"] is has_audio
+            out = data["options"][0]["destination"]
+            headers = {"Authorization": "Bearer " + data["upload_token"], "X-Conversion-Output": "mp3" if has_video else "webm"}
+            assert client.post("/api/staged/convert", headers=headers).status_code == 400
+            headers["X-Conversion-Output"] = out
+            assert client.post("/api/staged/convert", headers=headers).status_code == 200
+
+
 def test_pdf_render_and_order():
     files = []
     for width in (72, 144):

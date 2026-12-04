@@ -90,12 +90,16 @@ def test_invalid_files_cleaned_and_errors_sanitized(client, path, field, name, f
     assert not list(config.JOBS_DIR.iterdir())
 
 
-def test_validation_rejects_unsupported_pair_before_staging(client, monkeypatch):
+def test_validation_rejects_invalid_output_before_staging(client, monkeypatch):
     async def unexpected(*args):
         pytest.fail("validation must precede staging")
     monkeypatch.setattr(main, "stage_uploads", unexpected)
-    assert convert(client, "audio.wav", b"ordinary text", "mp4").status_code == 400
     assert convert(client, "image.png", image_bytes(), "path/to/output").status_code == 400
+
+
+def test_validation_uses_actual_pair_after_identification(client):
+    assert convert(client, "wrong.wav", image_bytes(), "mp4").status_code == 400
+    assert convert(client, "wrong.wav", b"ordinary text", "mp4").status_code == 422
 
 
 def test_upload_limits_before_job_creation(client, monkeypatch):

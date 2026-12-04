@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import errno
+import json
+from dataclasses import asdict
 from contextlib import asynccontextmanager
 from html import escape
 from pathlib import Path
@@ -7,25 +10,34 @@ from string import Template
 
 import anyio
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import config
 from .execution import convert_job
-from .formats import CATEGORIES, FORMATS, INPUT_FORMATS, OUTPUT_LABELS, conversion_for
+from .formats import CATEGORIES, FORMATS, INPUT_FORMATS, OUTPUT_LABELS
 from .jobs import JobAdmission, periodic_sweep, sweep_jobs
+from .registry import (BY_PAIR, CATEGORY_ENGINE, EDGES, ENGINES, INPUT_IDS, STANDALONE_ENGINES,
+                       canonical_output, mime_types, name_hint, options_for, public_edge)
+from .staged import COOKIE, StagedUploads
 from .uploads import files_for, parse_upload, stage_uploads, upload_name
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    stages = app.state.staged = StagedUploads()
     await anyio.to_thread.run_sync(sweep_jobs)
-    async with anyio.create_task_group() as tasks:
-        tasks.start_soon(periodic_sweep)
-        try:
-            yield
-        finally:
-            tasks.cancel_scope.cancel()
+    try:
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(periodic_sweep)
+            tasks.start_soon(stages.periodic)
+            try:
+                yield
+            finally:
+                tasks.cancel_scope.cancel()
+    finally:
+        with anyio.CancelScope(shield=True):
+            await stages.sweep(all_leases=True)
 
 
 app = FastAPI(
@@ -38,6 +50,13 @@ app.add_middleware(JobAdmission)
 app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
+
+
+@app.exception_handler(OSError)
+async def storage_error(request: Request, exc: OSError):
+    if exc.errno in {errno.ENOSPC, errno.EDQUOT}:
+        return JSONResponse({"detail": "Temporary storage capacity reached"}, status_code=507)
+    return JSONResponse({"detail": "Temporary file operation failed"}, status_code=500)
 
 
 def render_template(name: str, **context: str) -> str:
@@ -104,6 +123,17 @@ def health() -> dict[str, str]:
     return {"status": "ok", "service": config.APP_NAME}
 
 
+OUTPUTS = {edge.destination for edge in EDGES}
+IDENTIFICATION_ERRORS = {
+    "unknown": "File content was not recognized.",
+    "ambiguous": "The file matches more than one format and cannot be routed safely.",
+    "unsupported": "The file or its contents are not supported within the configured limits.",
+    "malformed": "File content was malformed or could not be read safely.",
+    "encrypted": "Encrypted files are not supported. Decrypt locally before uploading.",
+    "unavailable": "The identification engine is unavailable.",
+}
+
+
 @app.get("/api/capabilities")
 def capabilities() -> dict:
     return {
@@ -112,11 +142,103 @@ def capabilities() -> dict:
         "max_request_mb": config.MAX_REQUEST_MB,
         "max_files": config.MAX_FILES,
         "max_concurrent_jobs": config.MAX_CONCURRENT_JOBS,
-        "operations": ["convert", "strip-metadata", "merge-pdf", "pdf-to-images"],
+        "operations": ["convert", *STANDALONE_ENGINES, "identify", "convert-staged", "cancel-staged"],
         "input_formats": list(FORMATS),
         "conversions": {spec.slug: {"extensions": spec.extensions, "outputs": spec.outputs, "status": "implemented"}
                         for spec in FORMATS.values()},
+        "formats": {key: {"extensions": FORMATS[key].extensions if key in FORMATS else (key,),
+                          "mimes": mime_types(key), "label": FORMATS[key].label if key in FORMATS else "PDF"}
+                    for key in INPUT_IDS},
+        "engines": {key: dict(asdict(engine), available=engine.available) for key, engine in ENGINES.items()},
+        "edges": [public_edge(edge) for edge in EDGES],
+        "staged_upload_ttl_seconds": config.STAGED_UPLOAD_TTL_SECONDS,
     }
+
+
+def warning_for(extension: str, detected: dict) -> str | None:
+    if detected["format"] and extension and name_hint(extension) != detected["format"]:
+        return "Filename extension does not match detected content."
+    return None
+
+
+def download_headers(warning: str | None = None) -> dict:
+    headers = {"Cache-Control": "no-store"}
+    if warning:
+        headers["X-Convert-A-Tron-Warning"] = warning
+    return headers
+
+
+async def identify_job(request: Request, job) -> dict:
+    await convert_job(request, job, "identify", "upload", "json")
+    path = job.path / "identification.json"
+    with path.open("rb") as stream:
+        metadata = stream.read(65537)
+    if len(metadata) > 65536:
+        raise HTTPException(503, "Identification result exceeds its limit")
+    detected = json.loads(metadata)
+    if detected["status"] == "identified" and detected["format"] not in INPUT_IDS:
+        raise HTTPException(503, "Identification returned an invalid format")
+    return detected
+
+
+def validate_detected(detected: dict) -> str:
+    if detected["status"] != "identified":
+        raise HTTPException(422, IDENTIFICATION_ERRORS.get(detected["status"], "File content could not be identified."))
+    return detected["format"]
+
+
+async def run_direct_edge(request: Request, job, detected: dict, output: str, stem: str, warning: str | None):
+    source = validate_detected(detected)
+    edge = BY_PAIR.get((source, output))
+    if edge is None or not edge.usable(detected["characteristics"]):
+        raise HTTPException(400, "This output is not available for the detected file and its tracks.")
+    (job.path / "input-0.upload").rename(job.path / f"input-0.{source}")
+    await convert_job(request, job, edge.operation, source, edge.destination)
+    return FileResponse(job.path / f"output.{output}", filename=f"{stem}.{output}", headers=download_headers(warning))
+
+
+@app.post("/api/identify", openapi_extra=upload_schema())
+async def identify_upload(request: Request):
+    async with parse_upload(request, 1) as form:
+        uploads = files_for(form, "file", 1, 1)
+        stem, extension = upload_name(uploads[0])
+        job = await stage_uploads(request, uploads, ["upload"])
+    detected = await identify_job(request, job)
+    format_id = detected["format"]
+    warning = warning_for(extension, detected)
+    choices = options_for(format_id, detected["characteristics"]) if detected["status"] == "identified" else []
+    payload = {**detected, "warning": warning, "options": [
+        dict(public_edge(edge), label=OUTPUT_LABELS.get(edge.destination, "PNG pages (ZIP)")) for edge in choices
+    ]}
+    headers = {"Cache-Control": "no-store"}
+    if not choices:
+        payload["detail"] = IDENTIFICATION_ERRORS.get(detected["status"], "No available output for this file and its tracks.")
+        return JSONResponse(payload, headers=headers)
+    token, owner = request.app.state.staged.create(request, job, stem, detected, warning)
+    response = JSONResponse({**payload, "upload_token": token,
+                             "expires_in": config.STAGED_UPLOAD_TTL_SECONDS}, headers=headers)
+    response.set_cookie(COOKIE, owner, max_age=config.STAGED_UPLOAD_TTL_SECONDS + 30,
+                        httponly=True, secure=request.url.scheme == "https", samesite="strict", path="/api")
+    return response
+
+
+@app.post("/api/staged/convert")
+async def convert_staged(request: Request):
+    stages = request.app.state.staged
+    token, lease = stages.authorized(request)
+    output = canonical_output(request.headers.get("x-conversion-output", ""))
+    if output not in {edge.destination for edge in options_for(lease.detected["format"], lease.detected["characteristics"])}:
+        raise HTTPException(400, "This output is not available for the detected file and its tracks.")
+    stages.claim(request, token)
+    return await run_direct_edge(request, lease.job, lease.detected, output, lease.stem, lease.warning)
+
+
+@app.delete("/api/staged", status_code=204)
+async def cancel_staged(request: Request):
+    stages = request.app.state.staged
+    token, _ = stages.authorized(request)
+    stages.claim(request, token)
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/convert", openapi_extra=upload_schema(output=True))
@@ -124,16 +246,15 @@ async def convert(request: Request):
     async with parse_upload(request, 1) as form:
         uploads = files_for(form, "file", 1, 1, output_field=True)
         stem, extension = upload_name(uploads[0])
-        output = form.get("output_format")
-        if not isinstance(output, str):
-            raise HTTPException(400, "Choose an output format")
-        try:
-            _, output = conversion_for(extension, output)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from None
-        job = await stage_uploads(request, uploads, [extension])
-    await convert_job(request, job, "convert", extension, output)
-    return FileResponse(job.path / f"output.{output}", filename=f"{stem}.{output}")
+        outputs = form.getlist("output_format")
+        if len(outputs) != 1 or not isinstance(outputs[0], str):
+            raise HTTPException(400, "Choose one output format")
+        output = canonical_output(outputs[0])
+        if output not in OUTPUTS:
+            raise HTTPException(400, "Unsupported output format")
+        job = await stage_uploads(request, uploads, ["upload"])
+    detected = await identify_job(request, job)
+    return await run_direct_edge(request, job, detected, output, stem, warning_for(extension, detected))
 
 
 @app.post("/api/strip-metadata", openapi_extra=upload_schema())
@@ -141,31 +262,35 @@ async def strip_metadata(request: Request):
     async with parse_upload(request, 1) as form:
         uploads = files_for(form, "file", 1, 1)
         stem, extension = upload_name(uploads[0])
-        spec = INPUT_FORMATS.get(extension)
-        if spec is None or spec.category != "Images":
-            raise HTTPException(400, "Choose a supported image")
-        job = await stage_uploads(request, uploads, [extension])
-    await convert_job(request, job, "strip-metadata", extension, extension)
-    return FileResponse(job.path / f"output.{extension}", filename=f"{stem}-clean.{extension}")
+        job = await stage_uploads(request, uploads, ["upload"])
+    detected = await identify_job(request, job)
+    source = validate_detected(detected)
+    if source not in FORMATS or CATEGORY_ENGINE[FORMATS[source].category] != "images.pillow":
+        raise HTTPException(400, "Choose a supported image")
+    (job.path / "input-0.upload").rename(job.path / f"input-0.{source}")
+    await convert_job(request, job, "strip-metadata", source, source)
+    return FileResponse(job.path / f"output.{source}", filename=f"{stem}-clean.{source}",
+                        headers=download_headers(warning_for(extension, detected)))
 
 
 @app.post("/api/merge-pdf", openapi_extra=upload_schema(multiple=True))
 async def merge_pdf(request: Request):
     async with parse_upload(request, config.MAX_FILES) as form:
         uploads = files_for(form, "files", 2, config.MAX_FILES)
-        if any(upload_name(upload)[1] != "pdf" for upload in uploads):
-            raise HTTPException(400, "Choose PDF files")
+        mismatch = any(ext and ext != "pdf" for _, ext in map(upload_name, uploads))
         job = await stage_uploads(request, uploads, ["pdf"] * len(uploads))
     await convert_job(request, job, "merge-pdf", "pdf", "pdf")
-    return FileResponse(job.path / "output.pdf", filename="merged.pdf")
+    return FileResponse(job.path / "output.pdf", filename="merged.pdf",
+                        headers=download_headers("Filename extension does not match detected PDF content." if mismatch else None))
 
 
 @app.post("/api/pdf-to-images", openapi_extra=upload_schema())
 async def pdf_images(request: Request):
     async with parse_upload(request, 1) as form:
         uploads = files_for(form, "file", 1, 1)
-        if upload_name(uploads[0])[1] != "pdf":
-            raise HTTPException(400, "Choose a PDF file")
+        _, extension = upload_name(uploads[0])
         job = await stage_uploads(request, uploads, ["pdf"])
     await convert_job(request, job, "pdf-to-images", "pdf", "zip")
-    return FileResponse(job.path / "output.zip", filename="pdf-images.zip")
+    return FileResponse(job.path / "output.zip", filename="pdf-images.zip",
+                        headers=download_headers("Filename extension does not match detected PDF content."
+                                                 if extension and extension != "pdf" else None))

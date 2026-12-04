@@ -34,7 +34,10 @@ async def run_worker(job: Job, operation: str, extension: str, output: str) -> i
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
         )
     try:
-        async with asyncio.timeout(config.CONVERSION_TIMEOUT_SECONDS):
+        timeout = config.CONVERSION_TIMEOUT_SECONDS
+        if operation == "identify":
+            timeout = min(timeout, config.IDENTIFICATION_TIMEOUT_SECONDS)
+        async with asyncio.timeout(timeout):
             return await process.wait()
     finally:
         with suppress(ProcessLookupError):
@@ -71,6 +74,8 @@ async def convert_job(request: Request, job: Job, operation: str, extension: str
         raise HTTPException(504, "Conversion timed out")
     if code == 65 or code == -signal.SIGXFSZ:
         raise HTTPException(422, "The file could not be converted with the selected options and limits")
+    if code == 73:
+        raise HTTPException(507, "Temporary storage capacity reached")
     if code != 0:
         logger.error("Conversion worker failed (%s)", code)
         raise HTTPException(503, "Conversion worker unavailable")
