@@ -1,13 +1,14 @@
-FROM ubuntu:26.04@sha256:c098726dd9b9733f3e885f8de0ef375206a311b0a317eadc40d347b1115fb944
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     DATA_DIR=/data \
+    REQUIRE_WORKER_ISOLATION=1 \
     PATH=/opt/venv/bin:$PATH
 # The Ubuntu base includes the Pebble service manager, but this image starts
 # Uvicorn directly. Remove the unused Go binary from the runtime/CVE surface.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 python3-venv \
+    python3 python3-venv libseccomp2 \
     ffmpeg libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress \
     poppler-utils ca-certificates fonts-dejavu-core \
     && rm -f /usr/bin/pebble \
