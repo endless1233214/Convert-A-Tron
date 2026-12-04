@@ -24,9 +24,6 @@ services:
     pids_limit: 256
     tmpfs:
       - /tmp:size=1G,mode=1777
-    deploy:
-      resources:
-        limits:
-          memory: 4G
+    mem_limit: 4g
 volumes:
   convert-a-tron-data:
