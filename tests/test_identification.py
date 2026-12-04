@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+import errno
+import io
+import time
+import zipfile
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+from pypdf import PdfWriter
+
+from app import config, main, uploads
+from app.adapters.identification import MAX_ZIP_ENTRIES, identify
+from app.formats import FORMAT_SPECS
+from app.registry import DIRECT_EDGES, options_for
+from app.staged import COOKIE
+
+
+def png_bytes():
+    output = io.BytesIO()
+    Image.new("RGB", (24, 12), "blue").save(output, "PNG")
+    return output.getvalue()
+
+
+def zip_bytes(*names):
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        for name in names:
+            archive.writestr(name, "")
+    return output.getvalue()
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "JOBS_DIR", tmp_path / "jobs")
+    with TestClient(main.app) as active:
+        yield active
+    assert list(config.JOBS_DIR.iterdir()) == []
+
+
+def stage(client, filename="report.PDF", blob=None):
+    return client.post("/api/identify", files={"file": (filename, png_bytes() if blob is None else blob, "text/plain")})
+
+
+def headers(token, output="jpg"):
+    return {"Authorization": "Bearer " + token, "X-Conversion-Output": output}
+
+
+def test_graph_preserves_all_123_direct_edges():
+    assert len(DIRECT_EDGES) == 123
+    assert {(edge.source, edge.destination) for edge in DIRECT_EDGES} == {
+        (spec.slug, output) for spec in FORMAT_SPECS for output in spec.outputs
+    }
+    assert len({edge.id for edge in DIRECT_EDGES}) == 123
+    assert all(edge.fidelity for edge in DIRECT_EDGES)
+
+
+def test_identify_mismatch_and_convert_without_another_upload(client):
+    response = stage(client)
+    data = response.json()
+    assert "no-store" == response.headers["cache-control"]
+    assert data["format"] == "png" and data["warning"]
+    assert data["characteristics"]["width"] == 24
+    assert set(edge["destination"] for edge in data["options"]) == {"jpg", "webp", "bmp", "gif", "tiff"}
+    entries = list(config.JOBS_DIR.iterdir())
+    assert len(entries) == 1 and (entries[0] / "input-0.upload").read_bytes() == png_bytes()
+    token = data["upload_token"]
+    assert client.post("/api/staged/convert", headers=headers(token, "ogg")).status_code == 400
+    reply = client.post("/api/staged/convert", headers=headers(token))
+    assert reply.status_code == 200 and reply.headers["X-Convert-A-Tron-Warning"]
+    with Image.open(io.BytesIO(reply.content)) as image:
+        assert image.size == (24, 12) and image.format == "JPEG"
+    assert client.post("/api/staged/convert", headers=headers(token)).status_code == 404
+    assert not list(config.JOBS_DIR.iterdir())
+
+
+@pytest.mark.parametrize("filename", ["extensionless", "UPPER.PNG", "nested/img.png"])
+def test_extensionless_and_case_insensitive(client, filename):
+    response = stage(client, filename)
+    assert response.json()["format"] == "png" and response.json()["warning"] is None
+    assert client.delete("/api/staged", headers=headers(response.json()["upload_token"])).status_code == 204
+
+
+def test_token_is_owner_bound_and_slot_is_reclaimed(client):
+    token = stage(client).json()["upload_token"]
+    owner = client.cookies.get(COOKIE)
+    client.cookies.clear()
+    assert client.post("/api/staged/convert", headers=headers(token)).status_code == 404
+    assert client.delete("/api/staged", headers=headers(token)).status_code == 404
+    assert stage(client).status_code == 429
+    assert client.get("/health").status_code == 200
+    client.cookies.set(COOKIE, owner)
+    assert client.delete("/api/staged", headers=headers(token)).status_code == 204
+    assert stage(client).status_code == 200
+
+
+def test_expired_lease_is_deleted_and_frees_slot(client, monkeypatch):
+    monkeypatch.setattr(config, "STAGED_UPLOAD_TTL_SECONDS", 1)
+    token = stage(client).json()["upload_token"]
+    deadline = time.monotonic() + 4
+    while list(config.JOBS_DIR.iterdir()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert list(config.JOBS_DIR.iterdir()) == []
+    assert client.post("/api/staged/convert", headers=headers(token)).status_code == 404
+    assert stage(client).status_code == 200
+
+
+def test_quota_error_releases_slot_and_partial_file(client, monkeypatch):
+    def fail(upload, target):
+        target.write_bytes(b"partial")
+        raise OSError(errno.EDQUOT, "local fixture")
+    with monkeypatch.context() as scoped:
+        scoped.setattr(uploads, "copy_upload", fail)
+        assert stage(client).status_code == 507
+        assert not list(config.JOBS_DIR.iterdir())
+    assert stage(client).status_code == 200
+
+
+@pytest.mark.parametrize("content,expected", [
+    (b"unknown bytes", "unknown"),
+    (b"\x89PNG\r\n\x1a\n", "malformed"),
+    (zip_bytes("image.jpg"), "unsupported"),
+    (zip_bytes("xl/workbook.xml", "word/document.xml"), "ambiguous"),
+    (zip_bytes(*[f"{i}/empty" for i in range(MAX_ZIP_ENTRIES + 1)]), "malformed"),
+])
+def test_non_convertible_content_is_not_retained(client, content, expected):
+    data = stage(client, "does-not-matter.PNG", content).json()
+    assert data["status"] == expected, data
+    assert data["options"] == [] and "upload_token" not in data
+    assert not list(config.JOBS_DIR.iterdir())
+
+
+def test_encrypted_and_ordinary_pdf_explicitly_distinguished(tmp_path):
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=100)
+    target = tmp_path / "no-extension"
+    writer.write(target)
+    assert identify(target)["characteristics"] == {"pages": 1}
+    writer.encrypt("benign-test-password")
+    writer.write(target)
+    assert identify(target)["status"] == "encrypted"
+    assert all(edge.operation == "pdf-to-images" for edge in options_for("pdf", {}))

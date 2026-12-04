@@ -1,6 +1,6 @@
 # Convert-A-Tron
 
-A privacy-focused file converter for Docker, Dockge, and NAS platforms. Choose the file type you already have, select a compatible output, and download the result. Uploads are processed in your own container.
+A privacy-focused file converter for Docker, Dockge, and NAS platforms. Drop in a file to identify its content and see compatible outputs and fidelity notes. Dedicated converter pages are also available. Uploads are processed in your own container.
 
 ## Supported conversions
 
@@ -32,9 +32,11 @@ Limits marked MiB use 1,048,576 bytes per MiB. Set environment variables through
 | `MAX_UPLOAD_MB` | 500 | MiB per uploaded file |
 | `MAX_REQUEST_MB` | Upload limit + 12 | MiB for the entire multipart request, including headers |
 | `MAX_FILES` | 8 | Files per PDF merge |
-| `MAX_CONCURRENT_JOBS` | 1 | Active uploads, conversions, and downloads per API process |
+| `MAX_CONCURRENT_JOBS` | 1 | Active uploads, retained uploads, conversions, and downloads per API process |
 | `UPLOAD_TIMEOUT_SECONDS` | 300 | Multipart intake deadline |
 | `CONVERSION_TIMEOUT_SECONDS` | 180 | Worker wall-clock and per-process CPU limits |
+| `IDENTIFICATION_TIMEOUT_SECONDS` | 15 | Probe deadline, capped at the conversion deadline |
+| `STAGED_UPLOAD_TTL_SECONDS` | 120 | One-use staged upload deadline, capped by job retention |
 | `WORKER_MEMORY_MB` | 1536 | Linux worker and descendant per-process address-space limit, MiB |
 | `MAX_OUTPUT_MB` | 512 | Output and per-worker-file size limit, MiB |
 | `MAX_IMAGE_PIXELS` | 40000000 | Maximum pixels per decoded input image |
@@ -42,7 +44,7 @@ Limits marked MiB use 1,048,576 bytes per MiB. Set environment variables through
 | `JOB_TTL_MINUTES` | 60 | Inactive job lifetime |
 | `JOB_SWEEP_SECONDS` | 60 | Sweep interval after startup |
 
-Completed or failed jobs are removed as the request ends. Unlocked abandoned jobs are removed at startup or by periodic cleanup after their TTL. A successful download holds a job lock until its response is sent. Multipart files larger than the spool threshold use `/tmp`, which the Compose templates mount as a 1 GiB tmpfs. Budget that capacity for concurrent aggregate upload requests and leave room for working files in `/data`. Container memory, process and storage limits still apply.
+Completed or failed jobs are removed as the request ends. An identified upload can hold its existing slot until a user converts, cancels, or reaches the session deadline. Unlocked abandoned jobs are removed at startup or by periodic cleanup after their TTL. A successful download holds a job lock until its response is sent. Multipart files larger than the spool threshold use `/tmp`, which the Compose templates mount as a 1 GiB tmpfs. A named `/data` volume is not an enforceable quota. See [scratch budgets and quota-backed deployment](docs/RESOURCE-LIMITS.md).
 
 ## Security and privacy
 
@@ -56,11 +58,16 @@ The container uses UID/GID 568, a read-only root filesystem, no-new-privileges, 
 |---|---|---|
 | GET | `/convert/{input_format}` | Open a format-specific converter page |
 | POST | `/api/convert` | Upload multipart `file` and `output_format` fields |
+| POST | `/api/identify` | Upload once, inspect content and stage compatible files |
+| POST | `/api/staged/convert` | Consume an authorized lease and download the result |
+| DELETE | `/api/staged` | Cancel an authorized retained upload |
 | POST | `/api/strip-metadata` | Upload an image as multipart `file` |
 | POST | `/api/merge-pdf` | Upload multiple PDF parts named `files` |
 | POST | `/api/pdf-to-images` | Upload a PDF as multipart `file` |
 | GET | `/api/capabilities` | Read implemented formats, outputs, and upload limits |
 | GET | `/health` | Check application health |
+
+[API details](docs/API.md) · [Conversion capability registry](docs/CAPABILITIES.md)
 
 ## Development
 

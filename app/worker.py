@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import sys
 from pathlib import Path
 
@@ -19,6 +20,8 @@ def main() -> int:
 
     try:
         run_operation(operation, job, extension, output)
+    except OSError as exc:
+        return 73 if exc.errno in {errno.ENOSPC, errno.EDQUOT} else 65
     except Exception:
         return 65
     return 0

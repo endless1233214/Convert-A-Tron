@@ -13,12 +13,30 @@
       <div>
         <span class="badge">SELF-HOSTED • PRIVATE</span>
         <h1>Convert-A-Tron</h1>
-        <p>Choose the file type you already have. You’ll get a focused converter with only the outputs that actually work.</p>
+        <p>Upload a file and Convert-A-Tron will identify it locally and show the outputs that work with its contents.</p>
       </div>
       <div class="lock" aria-label="Files are processed locally">🔒<small>Processed locally</small></div>
     </header>
 
-    <nav class="category-nav" aria-label="Format categories">
+    <section class="format-section" aria-labelledby="universal-title">
+      <form id="universal" class="card">
+        <h2 id="universal-title">Identify and convert</h2>
+        <p>Drop a file here or choose one. It uploads once and is removed after conversion, cancellation, or expiry.</p>
+        <label for="universal-file">File to identify</label>
+        <input id="universal-file" type="file" name="file" required>
+        <button type="submit" id="identify-file">Identify file</button>
+        <div class="status" id="identification-status" role="status" aria-live="polite"></div>
+        <div id="identified-options" hidden>
+          <label for="universal-output">Convert to</label>
+          <select id="universal-output" aria-describedby="output-fidelity"></select>
+          <p id="output-fidelity"></p>
+          <button type="button" id="convert-staged">Convert & download</button>
+          <button type="button" id="cancel-staged">Cancel upload</button>
+        </div>
+      </form>
+    </section>
+
+    <nav class="category-nav" aria-label="Dedicated converters">
       <a href="#images">Images</a><a href="#audio">Audio</a><a href="#video">Video</a><a href="#documents">Documents</a><a href="#pdf-tools">PDF tools</a>
     </nav>
 

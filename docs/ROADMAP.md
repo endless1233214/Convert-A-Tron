@@ -21,9 +21,16 @@ Reviewed 2026-12-04 against the official contribution guide. Recheck the catalog
 
 Upstream coordination and submission are pending owner approval. Meeting the technical requirements is one part of the catalog review.
 
+## Milestone 003 · Universal identification and adapters
+
+Introduce content-based intake, a directed capability registry, isolated adapter execution and a single-upload UI while preserving the dedicated pages and previously qualified direct pairs. See [capabilities](CAPABILITIES.md), [API](API.md) and [resource qualification](RESOURCE-LIMITS.md).
+
+## Recommended next · Deployment safety and worker boundaries
+
+Qualify the catalog package on an authorized disposable TrueNAS appliance: install, edit, restart, upgrade, rollback and uninstall with a separately approved immutable image. Exercise the actual Dockge UI, confirm TLS/private access and host quotas for disk-backed jobs, and measure sustained, larger workloads with realistic NAS memory. Preserve tmpfs as the baseline. Review stronger worker filesystem boundaries and fair scheduling before adding a wider parser surface or asynchronous jobs. Do not touch production or submit upstream until approved.
+
 ## Later · Capability expansion
 
-- Add bounded content identification and richer capability metadata before adding many formats.
 - Expand the verified images, audio, video, Office documents, and PDF matrix incrementally. Then evaluate e-books, archives, 3D models, structured data, fonts, and geospatial formats based on clear use cases.
 - Review each new engine's dependencies, licensing, network and filesystem access, supported platforms, limits, and failure modes. Require representative benign fixtures and regression tests before promoting a capability to verified.
 - Add explicit multi-step conversion planning and fidelity warnings, asynchronous jobs with progress and cancellation, batch processing, opt-in hardware acceleration, stronger worker isolation, and authorized storage-to-storage conversions in separately reviewed milestones.
