@@ -14,7 +14,7 @@ start() {
         --read-only --cap-drop ALL --security-opt no-new-privileges=true --memory 4g --pids-limit 256 \
         --tmpfs /tmp:size=128m,mode=1777 --tmpfs "/data:size=$2,mode=0700,uid=568,gid=568" \
         --env MAX_CONCURRENT_JOBS=2 --env MAX_UPLOAD_MB=32 --env MAX_REQUEST_MB=36 \
-        --env MAX_OUTPUT_MB=16 --env STAGED_UPLOAD_TTL_SECONDS=2 "$image" >/dev/null
+        --env MAX_OUTPUT_MB=32 --env STAGED_UPLOAD_TTL_SECONDS=2 "$image" >/dev/null
 }
 
 start "$normal" 192m
