@@ -31,7 +31,7 @@ Use independently bounded upload admission, staged storage and worker scheduling
 
 ## Milestone 004B · Asynchronous queues and batch conversion
 
-Design restart-safe authorized job records, fair scheduling, bounded batch fan-out, progress and cancellation on top of the storage and sandbox primitives. Reuse existing direct edges rather than introducing automatic chaining. Evaluate descendant reaping across service failure and fault recovery on the deployment target before making long-running jobs persistent.
+Design restart-safe authorized job records, fair scheduling, bounded batch fan-out, progress and cancellation on top of the storage and sandbox primitives. Reuse existing direct edges rather than introducing automatic chaining. Evaluate descendant reaping across service failure and fault recovery on the deployment target before making long-running jobs persistent. The [queue architecture decision record](004b-queue-architecture.md) is the proposed design checkpoint, with [API and scheduling](004b-queue-api-and-limits.md) and [implementation and qualification](004b-queue-qualification.md).
 
 ## Later · Capability expansion
 
