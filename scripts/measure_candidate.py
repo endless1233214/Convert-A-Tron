@@ -9,11 +9,16 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 import httpx
 from PIL import Image
+
+SIZE = (3072, 3072)
+SEQUENTIAL_SECONDS = 10
+CONCURRENT_SECONDS = 15
 
 
 def docker(*args: str) -> str:
@@ -65,9 +70,10 @@ def await_cleanup(container: str, timeout: float = 3) -> bool:
 def run(normal: str, small: str) -> dict:
     url, constrained = address(normal), address(small)
     fixture = io.BytesIO()
-    Image.new("RGB", (2304, 2048), "green").save(fixture, "BMP")
+    # A textured raster exercises the encoders and disk as well as upload bandwidth.
+    Image.effect_noise(SIZE, 48).convert("RGB").save(fixture, "BMP")
     blob = fixture.getvalue()
-    assert 8 * 2**20 < len(blob) <= 16 * 2**20
+    assert 24 * 2**20 < len(blob) <= 32 * 2**20
     test_interruption(url)
     samples: list[dict] = []
     health: list[float] = []
@@ -100,7 +106,7 @@ def run(normal: str, small: str) -> dict:
                                 data={"output_format": "png"})
             if reply.status_code == 200:
                 with Image.open(io.BytesIO(reply.content)) as result:
-                    assert (result.format, result.size) == ("PNG", (2304, 2048))
+                    assert (result.format, result.size) == ("PNG", SIZE)
             return reply.status_code
 
     before = counters(normal)
@@ -108,8 +114,13 @@ def run(normal: str, small: str) -> dict:
     with ThreadPoolExecutor(max_workers=8) as pool:
         watchers = [pool.submit(usage), pool.submit(responsiveness)]
         try:
-            sequential = [upload() for _ in range(4)]
-            concurrent = list(pool.map(lambda _: upload(), range(6)))
+            sequential: Counter[int] = Counter()
+            while time.monotonic() - start < SEQUENTIAL_SECONDS or sum(sequential.values()) < 4:
+                sequential[upload()] += 1
+            concurrent: Counter[int] = Counter()
+            concurrent_start = time.monotonic()
+            while time.monotonic() - concurrent_start < CONCURRENT_SECONDS:
+                concurrent.update(pool.map(lambda _: upload(), range(6)))
         finally:
             finished.set()
             for future in watchers:
@@ -117,8 +128,8 @@ def run(normal: str, small: str) -> dict:
     elapsed = time.monotonic() - start
     after = counters(normal)
     assert not errors, errors
-    assert sequential == [200] * 4, sequential
-    assert concurrent.count(200) >= 2 and concurrent.count(429) >= 1 and set(concurrent) <= {200, 429}, concurrent
+    assert set(sequential) == {200}, sequential
+    assert concurrent[200] >= 2 and concurrent[429] >= 1 and set(concurrent) <= {200, 429}, concurrent
     assert health and max(health) < 2 and await_cleanup(normal)
 
     limited = upload(constrained)
@@ -135,7 +146,8 @@ def run(normal: str, small: str) -> dict:
                                                            "X-Conversion-Output": "jpg"}).status_code == 404
     cpu_seconds = (after["cpu_usec"] - before["cpu_usec"]) / 1_000_000
     return {
-        "fixture_bytes": len(blob), "sequential_status": sequential, "concurrent_status": concurrent,
+        "fixture_bytes": len(blob), "sequential_status_counts": sequential, "concurrent_status_counts": concurrent,
+        "sequential_seconds": round(concurrent_start - start, 3), "concurrent_seconds": round(elapsed - (concurrent_start - start), 3),
         "exhaustion_status": limited, "workload_seconds": round(elapsed, 3),
         "cpu_seconds": round(cpu_seconds, 3), "mean_single_core_cpu_percent": round(100 * cpu_seconds / elapsed, 1),
         "cgroup_memory_peak_bytes": after["memory_peak_bytes"], "health_samples": len(health),
