@@ -1,0 +1,7 @@
+# Qualification-only override. Nothing in this stack has host-port or network access.
+services:
+  convert-a-tron:
+    container_name: convert-a-tron-rollback-qualification
+    ports: !reset []
+    network_mode: none
+    pull_policy: never

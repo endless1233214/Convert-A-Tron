@@ -107,11 +107,13 @@ jobs:
           python -m pip install --disable-pip-version-check -r requirements-dev.txt pip-audit
           python -m pip_audit -r requirements.txt --progress-spinner off --format json --output evidence/python-audit.json
           docker run --rm --pull never --network none --entrypoint python "convert-a-tron:qualified-$ARCH" \
-            -m pip list --format=json > evidence/installed-python.json
+            -c 'import json; from importlib.metadata import distributions; print(json.dumps(sorted([{"name": d.metadata["Name"], "version": d.version} for d in distributions()], key=lambda d: d["name"].lower())))' \
+            > evidence/installed-python.json
           python -m pytest -q | tee evidence/regression.txt
           docker compose -f docker-compose.yml config --quiet
           docker compose -f compose.dockge.yml config --quiet
           sh scripts/test_candidate.sh "convert-a-tron:qualified-$ARCH" | tee -a evidence/regression.txt
+          sh scripts/test_rollback.sh "convert-a-tron:qualified-$ARCH" "$ARCH" | tee -a evidence/regression.txt
 
       - name: Require complete, passing evidence
         run: python scripts/oci_release.py certify evidence candidate-layout "$(git rev-parse HEAD)" "$ARCH"

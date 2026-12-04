@@ -16,7 +16,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY requirements.txt .
 RUN python3 -m venv /opt/venv \
-    && pip install --no-cache-dir -r requirements.txt
+    && pip install --no-cache-dir --upgrade pip==26.3 \
+    && pip install --no-cache-dir -r requirements.txt \
+    && pip uninstall --yes pip
 COPY app ./app
 RUN mkdir -p /data/jobs && chown -R 568:568 /app /data
 USER 568:568
