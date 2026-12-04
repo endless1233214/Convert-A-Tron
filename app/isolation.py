@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import ctypes
 import errno
+import os
 import resource
 import socket
 import sys
 
 from . import config
+from .landlock import prctl, restrict_filesystem
 
 ALLOW = 0x7FFF0000
 DENY = 0x00050000 | errno.EPERM
@@ -62,14 +64,27 @@ def disable_worker_network() -> None:
         seccomp.seccomp_release(context)
 
 
-def configure_worker() -> None:
+def configure_worker(job=None) -> None:
     resource.setrlimit(resource.RLIMIT_CPU, (config.CONVERSION_TIMEOUT_SECONDS, config.CONVERSION_TIMEOUT_SECONDS))
     output = config.MAX_OUTPUT_MB * config.MIB
     resource.setrlimit(resource.RLIMIT_FSIZE, (output, output))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     if sys.platform == "linux":
+        prctl(4, 0)  # PR_SET_DUMPABLE: block same-UID inspection by sibling processes.
         memory = config.WORKER_MEMORY_MB * config.MIB
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
         disable_worker_network()
+        if config.REQUIRE_WORKER_ISOLATION:
+            if job is None:
+                raise RuntimeError("A private job directory is required")
+            restrict_filesystem(job)
     elif config.REQUIRE_WORKER_ISOLATION:
         raise RuntimeError("Worker isolation requires Linux")
+
+
+def protect_worker_lifetime(parent: int) -> None:
+    if sys.platform == "linux":
+        import signal
+        prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+        if os.getppid() != parent:
+            raise RuntimeError("Conversion service was lost during worker startup")

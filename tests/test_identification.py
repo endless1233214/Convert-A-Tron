@@ -14,7 +14,7 @@ from app import config, main, uploads
 from app.adapters.identification import MAX_ZIP_ENTRIES, identify
 from app.formats import FORMAT_SPECS
 from app.registry import DIRECT_EDGES, options_for
-from app.staged import COOKIE
+from app.staged import owner_cookie
 
 
 def png_bytes():
@@ -82,17 +82,34 @@ def test_extensionless_and_case_insensitive(client, filename):
     assert client.delete("/api/staged", headers=headers(response.json()["upload_token"])).status_code == 204
 
 
-def test_token_is_owner_bound_and_slot_is_reclaimed(client):
+def test_token_is_owner_bound_and_storage_is_reclaimed(client):
     token = stage(client).json()["upload_token"]
-    owner = client.cookies.get(COOKIE)
+    key = owner_cookie(token)
+    owner = client.cookies.get(key)
     client.cookies.clear()
     assert client.post("/api/staged/convert", headers=headers(token)).status_code == 404
     assert client.delete("/api/staged", headers=headers(token)).status_code == 404
-    assert stage(client).status_code == 429
     assert client.get("/health").status_code == 200
-    client.cookies.set(COOKIE, owner)
+    client.cookies.set(key, owner)
     assert client.delete("/api/staged", headers=headers(token)).status_code == 204
     assert stage(client).status_code == 200
+
+
+def test_cookie_race_does_not_strand_either_upload(client):
+    first = stage(client).json()["upload_token"]
+    first_cookie = client.cookies.get(owner_cookie(first))
+    # Model concurrent first requests with no prior owner cookie. The browser
+    # later receives both Set-Cookie responses in an arbitrary order.
+    client.cookies.clear()
+    second = stage(client).json()["upload_token"]
+    assert owner_cookie(first) != owner_cookie(second)
+    client.cookies.set(owner_cookie(first), first_cookie, path="/api/staged")
+    assert stage(client).status_code == 429
+    assert client.post("/api/convert", files={"file": ("same.png", png_bytes())},
+                       data={"output_format": "jpg"}).status_code == 200
+    for token in (second, first):
+        assert client.post("/api/staged/convert", data={"upload_token": token, "output": "jpg"}).status_code == 200
+        assert client.post("/api/staged/convert", headers=headers(token)).status_code == 404
 
 
 def test_expired_lease_is_deleted_and_frees_slot(client, monkeypatch):

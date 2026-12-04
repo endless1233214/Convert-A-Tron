@@ -255,7 +255,8 @@ HTTPServer(("127.0.0.1", 18081), Probe).serve_forever()
             pytest.fail("Could not reach the local canary from the unfiltered process")
         # Exercise policy inheritance in a child as well as setup in the parent.
         docker("python", "-c",
-               'from app.isolation import configure_worker; import subprocess, sys; configure_worker(); '
+               'from pathlib import Path; from app.isolation import configure_worker; import subprocess, sys; '
+               'configure_worker(Path("/tmp/qualification-fixtures")); '
                'assert subprocess.run([sys.executable, "-c", sys.argv[1]], capture_output=True).returncode != 0',
                f'import urllib.request; urllib.request.urlopen("{target}/child", timeout=1)')
         linked = make_document("odt", external=(

@@ -1,35 +1,65 @@
-const filenameFromDisposition = (value) => {
-  const unicode = /filename\*=UTF-8''([^;]+)/i.exec(value || "");
-  if (unicode) {
-    try { return decodeURIComponent(unicode[1]); } catch (_) {}
+const downloads = new WeakMap();
+
+function nativeDownload(form, endpoint, status, fields = null) {
+  downloads.get(form)?.remove();
+  const frame = document.createElement("iframe");
+  frame.hidden = true;
+  frame.title = "File download";
+  frame.name = "download-" + globalThis.crypto.getRandomValues(new Uint32Array(4)).join("-");
+  document.body.append(frame);
+  downloads.set(form, frame);
+  frame.addEventListener("load", () => {
+    try {
+      const message = JSON.parse(frame.contentDocument.body.textContent).detail;
+      if (message) status.textContent = message;
+    } catch (_) {}
+  });
+  const submission = fields ? document.createElement("form") : form;
+  if (fields) {
+    submission.hidden = true;
+    for (const [key, value] of Object.entries(fields)) {
+      const item = document.createElement("input");
+      item.type = "hidden";
+      item.name = key;
+      item.value = value;
+      submission.append(item);
+    }
+    document.body.append(submission);
   }
-  const match = /filename="?([^";]+)"?/i.exec(value || "");
-  return match ? match[1] : "converted-file";
-};
+  submission.method = "POST";
+  submission.action = endpoint;
+  submission.enctype = fields ? "application/x-www-form-urlencoded" : "multipart/form-data";
+  submission.target = frame.name;
+  HTMLFormElement.prototype.submit.call(submission);
+  if (fields) submission.remove();
+}
 
 document.querySelectorAll("form[data-endpoint]").forEach((form) => {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const button = form.querySelector("button");
     const status = form.querySelector(".status");
+    const target = form.dataset.endpoint;
     button.disabled = true;
-    status.textContent = "Processing locally…";
     try {
-      const response = await fetch(form.dataset.endpoint, { method: "POST", body: new FormData(form) });
-      if (!response.ok) {
-        let message = `Conversion failed (${response.status})`;
-        try { message = (await response.json()).detail || message; } catch (_) {}
-        throw new Error(message);
+      if (target !== "/api/convert") {
+        status.textContent = "Processing locally. The browser will handle the download.";
+        nativeDownload(form, target, status);
+        return;
       }
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = filenameFromDisposition(response.headers.get("content-disposition"));
-      link.click();
-      URL.revokeObjectURL(url);
-      const warning = response.headers.get("x-convert-a-tron-warning");
-      status.textContent = warning ? `Done. ${warning}` : "Done — temporary server files deleted.";
+      const upload = new FormData();
+      upload.set("file", form.elements.file.files[0]);
+      status.textContent = "Identifying the file locally…";
+      const response = await fetch("/api/identify", {method: "POST", body: upload});
+      const data = await response.json();
+      if (!response.ok || !data.upload_token) throw new Error(data.detail || "Could not identify file.");
+      const output = form.elements.output_format.value;
+      if (!data.options.some(edge => edge.destination === output)) {
+        await fetch("/api/staged", {method:"DELETE", headers:{Authorization:"Bearer " + data.upload_token}});
+        throw new Error("That output is unavailable for detected " + data.format.toUpperCase() + " content.");
+      }
+      nativeDownload(form, "/api/staged/convert", status, {upload_token: data.upload_token, output});
+      status.textContent = [data.warning, "Processing locally. The browser will handle the download."].filter(Boolean).join(" ");
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -77,6 +107,8 @@ if (universal) {
     fidelity.textContent = lease?.options[select.selectedIndex]?.fidelity || "";
   };
   const cancel = async () => {
+    downloads.get(universal)?.remove();
+    downloads.delete(universal);
     if (!lease) return;
     const response = await fetch("/api/staged", {method: "DELETE", headers: headers()});
     if (!response.ok && response.status !== 404) throw new Error(await errorFrom(response));
@@ -139,28 +171,10 @@ if (universal) {
       setBusy(false);
     }
   });
-  convertButton.addEventListener("click", async () => {
+  convertButton.addEventListener("click", () => {
     if (busy || !lease) return;
-    setBusy(true);
-    try {
-      status.textContent = "Converting staged file locally…";
-      const response = await fetch("/api/staged/convert", {
-        method: "POST", headers: {...headers(), "X-Conversion-Output": select.value},
-      });
-      if (!response.ok) throw new Error(await errorFrom(response));
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = filenameFromDisposition(response.headers.get("content-disposition"));
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      clear();
-      status.textContent = "Done — temporary server files deleted.";
-    } catch (error) {
-      try { await cancel(); } catch (_) {}
-      status.textContent = error.message;
-    } finally {
-      setBusy(false);
-    }
+    status.textContent = "Converting locally. The browser will handle the download.";
+    nativeDownload(universal, "/api/staged/convert", status,
+      {upload_token: lease.upload_token, output: select.value});
   });
 }

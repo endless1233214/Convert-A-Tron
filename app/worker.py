@@ -4,14 +4,15 @@ import errno
 import sys
 from pathlib import Path
 
-from .isolation import configure_worker
+from .isolation import configure_worker, protect_worker_lifetime
 
 
 def main() -> int:
-    operation, directory, extension, output = sys.argv[1:]
+    operation, directory, extension, output, parent = sys.argv[1:]
     job = Path(directory)
     try:
-        configure_worker()
+        protect_worker_lifetime(int(parent))
+        configure_worker(job)
     except (OSError, RuntimeError, ValueError):
         return 70
 
