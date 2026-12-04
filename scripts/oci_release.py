@@ -91,7 +91,7 @@ def certify(bundle: Path, layout: Path, arch: str, revision: str) -> None:
     print(f"Verified linux/{arch} {descriptor['digest']} from {revision}")
 
 
-def assemble(root: Path, destination: Path, revision: str) -> None:
+def assemble(root: Path, destination: Path, revision: str, reports: Path | None = None) -> None:
     destination.mkdir()
     blobs = destination / "blobs" / "sha256"
     blobs.mkdir(parents=True)
@@ -105,6 +105,11 @@ def assemble(root: Path, destination: Path, revision: str) -> None:
         require(set(record["evidence"]) == expected_files, "Qualification evidence is incomplete")
         for name, digest in record["evidence"].items():
             require(file_hash(bundle / name) == digest, f"Artifact fingerprint changed: {name}")
+        if reports is not None:
+            report = reports / f"qualification-{arch}"
+            for name in (expected_files - {"candidate.oci.tar"}) | {"qualification.json"}:
+                require(file_hash(bundle / name) == file_hash(report / name),
+                        f"Image bundle differs from the separately retained report: {arch}/{name}")
         layout = root / f"layout-{arch}"
         with tarfile.open(bundle / "candidate.oci.tar") as archive:
             archive.extractall(layout, filter="data")
@@ -145,12 +150,14 @@ def main() -> None:
         cmd.add_argument("revision")
         if command == "certify":
             cmd.add_argument("arch", choices=ARCHES)
+        else:
+            cmd.add_argument("--reports", type=Path)
     args = parser.parse_args()
     require(re.fullmatch(r"[a-f0-9]{40}", args.revision) is not None, "Invalid source revision")
     if args.command == "certify":
         certify(args.bundle, args.layout, args.arch, args.revision)
     else:
-        assemble(args.bundle, args.layout, args.revision)
+        assemble(args.bundle, args.layout, args.revision, args.reports)
 
 
 if __name__ == "__main__":
