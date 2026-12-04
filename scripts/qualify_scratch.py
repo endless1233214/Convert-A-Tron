@@ -111,6 +111,48 @@ def restart(container, url, fixture):
     assert conversion(url, fixture)[0] == 200
 
 
+def retention_contention(url, fixture):
+    def from_empty_browser():
+        with httpx.Client(base_url=url, timeout=30) as client:
+            response = client.post("/api/identify", files={"file": ("held.bmp", fixture[1])})
+            assert response.status_code == 200, response.text
+            return (response.json()["upload_token"], dict(response.cookies))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = list(pool.map(lambda _: from_empty_browser(), range(2)))
+    assert first[1].keys().isdisjoint(second[1].keys())
+    with httpx.Client(base_url=url, cookies={**first[1], **second[1]}, timeout=30) as client:
+        assert client.post("/api/identify", files={"file": ("extra.bmp", fixture[1])}).status_code == 429
+        assert conversion(url, fixture)[0] == 200
+
+        def consume():
+            return client.post("/api/staged/convert", data={"upload_token": first[0], "output": "png"}).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            statuses = list(pool.map(lambda _: consume(), range(2)))
+        assert sorted(statuses) == [200, 404], statuses
+        assert client.delete("/api/staged", headers={"Authorization": "Bearer " + second[0]}).status_code == 204
+
+
+def memory_limit(container):
+    docker("exec", "-e", "WORKER_MEMORY_MB=96", container, "python", "-c", r"""
+import resource
+from pathlib import Path
+from app.isolation import configure_worker
+job = Path("/data/benign-memory-probe")
+job.mkdir()
+configure_worker(job)
+assert resource.getrlimit(resource.RLIMIT_AS)[0] == 96 * 1024**2
+try:
+    bytearray(128 * 1024**2)
+except MemoryError:
+    pass
+else:
+    raise AssertionError("Address-space limit was not enforced")
+""")
+    docker("exec", container, "rmdir", "/data/benign-memory-probe")
+
+
 def large(container, url):
     """Transfer a sparse, syntactically valid PCM WAV to disk and cancel it."""
     payload = 2 * 1024**3 + 8 * 1024**2
@@ -192,10 +234,14 @@ def main(container, mode, duration):
         code, _ = conversion(url, fixture)
         assert code == 200, (fixture[0], code)
     assert conversion(url, fixtures[0], slow=True)[0] == 200
+    retention_contention(url, fixtures[0])
+    memory_limit(container)
     exhaust_and_recover(container, url, fixtures[0])
     restart(container, url, fixtures[0])
     return {"mode": "disk-smoke", "formats": [part[0] for part in fixtures], "slow_transfer": True,
-            "kernel_exhaustion_and_http_507": True, "abrupt_restart_and_recovery": True, "remaining_jobs": 0}
+            "kernel_exhaustion_and_http_507": True, "abrupt_restart_and_recovery": True,
+            "concurrent_claim_and_staged_contention": True, "worker_address_space_exhaustion": True,
+            "remaining_jobs": 0}
 
 
 if __name__ == "__main__":

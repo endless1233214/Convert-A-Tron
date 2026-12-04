@@ -19,7 +19,7 @@ RUNTIME_READ = (
     "/usr/share/hunspell", "/usr/share/icu", "/usr/share/i18n", "/usr/share/zoneinfo",
     "/usr/share/color", "/usr/share/poppler", "/usr/share/glib-2.0", "/usr/share/locale",
     "/var/cache/fontconfig", "/etc/fonts", "/etc/libreoffice", "/etc/ld.so.cache",
-    "/etc/localtime", "/etc/passwd", "/etc/group", "/proc/meminfo", "/proc/cpuinfo",
+    "/etc/localtime", "/etc/passwd", "/etc/group", "/etc/nsswitch.conf", "/proc/meminfo", "/proc/cpuinfo",
 )
 APP_CODE = Path(__file__).resolve().parent
 
@@ -30,6 +30,7 @@ class Ruleset(ctypes.Structure):
 
 
 class PathRule(ctypes.Structure):
+    _layout_ = "ms"  # The kernel UAPI declares this struct packed.
     _pack_ = 1
     _fields_ = [("access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
 
