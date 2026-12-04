@@ -255,7 +255,8 @@ HTTPServer(("127.0.0.1", 18081), Probe).serve_forever()
             pytest.fail("Could not reach the local canary from the unfiltered process")
         # Exercise policy inheritance in a child as well as setup in the parent.
         docker("python", "-c",
-               'from app.isolation import configure_worker; import subprocess, sys; configure_worker(); '
+               'from pathlib import Path; from app.isolation import configure_worker; import subprocess, sys; '
+               'configure_worker(Path("/tmp/qualification-fixtures")); '
                'assert subprocess.run([sys.executable, "-c", sys.argv[1]], capture_output=True).returncode != 0',
                f'import urllib.request; urllib.request.urlopen("{target}/child", timeout=1)')
         linked = make_document("odt", external=(
@@ -272,3 +273,67 @@ HTTPServer(("127.0.0.1", 18081), Probe).serve_forever()
     finally:
         probe.terminate()
         probe.wait(timeout=5)
+
+
+def test_worker_reads_own_files_and_cannot_access_peer_or_service():
+    docker("python", "-c", r"""
+import os, subprocess, sys, tempfile
+from pathlib import Path
+from app.config import DATA_DIR
+with tempfile.TemporaryDirectory(dir=DATA_DIR) as own, tempfile.TemporaryDirectory(dir=DATA_DIR) as peer:
+    p, q = Path(own), Path(peer)
+    (p / "input").write_text("own")
+    (q / "private-canary").write_text("peer")
+    def is_service(entry):
+        try:
+            return entry.name.isdigit() and b"app.main:app" in (entry / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            return False
+    service = next(entry for entry in Path("/proc").iterdir() if is_service(entry))
+    code = '''
+from pathlib import Path
+import os, sys
+from app.isolation import configure_worker
+own, peer, service = map(Path, sys.argv[1:])
+configure_worker(own)
+assert (own / "input").read_text() == "own"
+(own / "output").write_text("allowed")
+for canary in (peer / "private-canary", service / "environ"):
+    try:
+        canary.read_bytes()
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("Out-of-job read was allowed")
+try:
+    (peer / "forbidden").write_bytes(b"benign canary")
+except PermissionError:
+    pass
+else:
+    raise AssertionError("Out-of-job write was allowed")
+'''
+    subprocess.run([sys.executable, "-c", code, own, peer, service], check=True)
+    assert (p / "output").read_text() == "allowed"
+    assert (q / "private-canary").read_text() == "peer"
+    assert not (q / "forbidden").exists()
+""")
+
+
+def test_runtime_reaps_an_orphaned_converter_child():
+    launcher = (
+        "import subprocess,sys; print(subprocess.Popen([sys.executable,'-c','import time; time.sleep(0.1)'], "
+        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)"
+    )
+    pid = docker("python", "-c", launcher).decode().strip()
+    assert pid.isdecimal()
+    docker("python", "-c", """
+from pathlib import Path
+import sys, time
+path = Path("/proc") / sys.argv[1]
+for _ in range(50):
+    if not path.exists():
+        break
+    time.sleep(0.05)
+else:
+    raise AssertionError("Orphaned process was not reaped")
+""", pid)

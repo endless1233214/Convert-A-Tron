@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import errno
+import os
 import sys
 from pathlib import Path
 
-from .isolation import configure_worker
+from .isolation import configure_worker, protect_worker_lifetime
 
 
 def main() -> int:
-    operation, directory, extension, output = sys.argv[1:]
+    operation, directory, extension, output, parent = sys.argv[1:]
     job = Path(directory)
     try:
-        configure_worker()
+        protect_worker_lifetime(int(parent))
+        configure_worker(job)
     except (OSError, RuntimeError, ValueError):
         return 70
 
@@ -24,6 +26,10 @@ def main() -> int:
         return 73 if exc.errno in {errno.ENOSPC, errno.EDQUOT} else 65
     except Exception:
         return 65
+    if operation == "convert" and output == "pdf":
+        # The validated PDF is already on disk. A one-shot Office worker has
+        # no reusable state; do not run the native process-global exit hooks.
+        os._exit(0)
     return 0
 
 

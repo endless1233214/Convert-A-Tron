@@ -16,10 +16,14 @@ def office_to_pdf(source: Path, destination: Path) -> None:
         '<prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop>'
         '</item></oor:items>', encoding="utf-8",
     )
-    run(["libreoffice", f"-env:UserInstallation={profile.as_uri()}", "--headless",
-         "--nologo", "--nodefault", "--norestore", "--convert-to", "pdf", "--outdir",
-         str(destination.parent), str(source)])
-    source.with_suffix(".pdf").rename(destination)
+    if config.REQUIRE_WORKER_ISOLATION:
+        from .office_kit import export_pdf
+        export_pdf(source, destination, profile)
+    else:
+        run(["libreoffice", f"-env:UserInstallation={profile.as_uri()}", "--headless",
+             "--nologo", "--nodefault", "--norestore", "--convert-to", "pdf", "--outdir",
+             str(destination.parent), str(source)])
+        source.with_suffix(".pdf").rename(destination)
     with destination.open("rb") as handle:
         if not 1 <= len(PdfReader(handle).pages) <= config.MAX_PDF_PAGES:
             raise ValueError("PDF page limit")

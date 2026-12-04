@@ -289,6 +289,21 @@ def test_timeout_kills_worker_group_and_cleans_job(client, monkeypatch):
     assert not probe.exists()
 
 
+def test_abrupt_worker_death_leaves_no_job_and_service_healthy(client, monkeypatch):
+    original_spawn = asyncio.create_subprocess_exec
+
+    async def kill_worker(*args, **kwargs):
+        worker = await original_spawn(*args, **kwargs)
+        worker.kill()
+        return worker
+
+    monkeypatch.setattr(execution.asyncio, "create_subprocess_exec", kill_worker)
+    result = convert(client, "image.png", image_bytes(), "jpg")
+    assert result.status_code == 503
+    assert client.get("/health").status_code == 200
+    assert not list(config.JOBS_DIR.iterdir())
+
+
 def test_image_and_pdf_limits(client, monkeypatch):
     monkeypatch.setenv("MAX_IMAGE_PIXELS", "32")
     monkeypatch.setenv("MAX_PDF_PAGES", "1")

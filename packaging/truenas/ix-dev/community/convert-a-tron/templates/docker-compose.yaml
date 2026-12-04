@@ -30,6 +30,10 @@
 {% do c.environment.add_env("MAX_REQUEST_MB", cfg.request_mib) %}
 {% do c.environment.add_env("MAX_OUTPUT_MB", cfg.output_mib) %}
 {% do c.environment.add_env("MAX_CONCURRENT_JOBS", cfg.jobs) %}
+{% do c.environment.add_env("MAX_UPLOAD_REQUESTS", cfg.jobs) %}
+{% do c.environment.add_env("MAX_STAGED_UPLOADS", cfg.jobs) %}
+{% do c.environment.add_env("MAX_STAGED_MB", cfg.upload_mib * cfg.jobs) %}
+{% do c.environment.add_env("SCRATCH_MODE", "tmpfs") %}
 {% do c.environment.add_env("CONVERSION_TIMEOUT_SECONDS", cfg.timeout_seconds) %}
 {% do c.environment.add_env("JOB_TTL_MINUTES", cfg.retention_minutes) %}
 {% do c.environment.add_env("WORKER_MEMORY_MB", worker_memory_mib) %}

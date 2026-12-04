@@ -24,6 +24,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: qualification-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   qualify:
     name: Qualify Linux ${{ matrix.arch }}
@@ -116,6 +120,8 @@ jobs:
           sh scripts/test_rollback.sh "convert-a-tron:qualified-$ARCH" "$ARCH" | tee -a evidence/regression.txt
           sh scripts/test_resource_budget.sh "convert-a-tron:qualified-$ARCH" | tee evidence/resource.json
           sed 's/^/Resource benchmark: /' evidence/resource.json >> evidence/regression.txt
+          bash scripts/test_disk_scratch.sh "convert-a-tron:qualified-$ARCH" smoke | tee evidence/disk-scratch.json
+          sed 's/^/Disk scratch: /' evidence/disk-scratch.json >> evidence/regression.txt
 
       - name: Require complete, passing evidence
         run: python scripts/oci_release.py certify evidence candidate-layout "$(git rev-parse HEAD)" "$ARCH"
@@ -198,6 +204,64 @@ jobs:
         with:
           name: registry-rehearsal-${{ matrix.arch }}
           path: registry-rehearsal.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+  endurance:
+    name: Milestone 004A disk endurance and large-file qualification
+    needs: qualify
+    if: github.event_name == 'pull_request' && github.head_ref == 'codex/milestone-004a-storage-isolation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.14"
+      - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5
+        with:
+          daemon-config: '{"features":{"containerd-snapshotter":true}}'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: candidate-*
+          path: candidates
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: qualification-*
+          path: reports
+          digest-mismatch: error
+      - name: Verify and load exact qualified amd64 candidate
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check -r requirements-dev.txt
+          revision=$(git rev-parse HEAD)
+          python scripts/oci_release.py assemble candidates endurance-layout "$revision" --reports reports
+          docker load --input candidates/candidate-amd64/candidate.oci.tar
+          expected=$(jq -er .image_digest reports/qualification-amd64/qualification.json)
+          actual=$(docker image inspect --format '{{.Descriptor.Digest}}' convert-a-tron:qualified-amd64)
+          test "$expected" = "$actual"
+          printf 'Endurance candidate: `%s`\n' "$actual" >> "$GITHUB_STEP_SUMMARY"
+      - name: Stage and cancel a multi-gigabyte synthetic WAV when runner headroom permits
+        run: |
+          set -euo pipefail
+          bash scripts/test_disk_scratch.sh convert-a-tron:qualified-amd64 large | tee large.json
+          jq -e '.mode == "large" and (has("skipped") or .input_bytes > 2147483648)' large.json >/dev/null
+      - name: Run thirty minutes of mixed-format conversions with a bounded disk
+        run: |
+          set -euo pipefail
+          bash scripts/test_disk_scratch.sh convert-a-tron:qualified-amd64 endurance 1800 | tee endurance.json
+          jq -e '.mode == "endurance" and .duration_seconds >= 1800 and .remaining_jobs == 0' endurance.json >/dev/null
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        if: ${{ !cancelled() }}
+        with:
+          name: disk-endurance-amd64
+          path: |
+            large.json
+            endurance.json
           if-no-files-found: warn
           retention-days: 30
 

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import io
+import os
 import re
 import shutil
 import unicodedata
@@ -17,19 +19,52 @@ from starlette.requests import ClientDisconnect
 
 from . import config
 from .jobs import Job
+from .storage import planned_bytes
 
 
 class UploadLimit(MultiPartException):
     pass
 
 
+class DiskPart(io.BufferedRandom):
+    """Sequential ingest; let Linux reclaim completed clean page-cache spans."""
+
+    def __init__(self, fd: int):
+        super().__init__(io.FileIO(fd, "r+", closefd=True))
+        self.advised = 0
+
+    def write(self, data):
+        size = super().write(data)
+        end = self.tell()
+        if end - self.advised >= 64 * config.MIB and hasattr(os, "posix_fadvise"):
+            self.flush()
+            os.fdatasync(self.fileno())
+            os.posix_fadvise(self.fileno(), self.advised, end - self.advised, os.POSIX_FADV_DONTNEED)
+            self.advised = end
+        return size
+
+
 class BoundedMultipart(MultiPartParser):
-    def __init__(self, request: Request, max_files: int):
+    def __init__(self, request: Request, max_files: int, job: Job | None = None):
         super().__init__(request.headers, self.bounded_stream(request), max_files=max_files,
                          max_fields=1, max_part_size=256)
         self.file_bytes = 0
         self.header_bytes = 0
         self.finished = False
+        self.job = job
+        self.disk_parts: dict[int, Path] = {}
+
+    def on_headers_finished(self) -> None:
+        super().on_headers_finished()
+        if self.job is None or self._current_part.file is None:
+            return
+        upload = self._current_part.file
+        path = self.job.path / f"part-{self._current_files}"
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+        upload.file.close()
+        upload.file = DiskPart(fd)
+        self._files_to_close_on_error.append(upload.file)
+        self.disk_parts[id(upload)] = path
 
     @staticmethod
     async def bounded_stream(request: Request):
@@ -87,7 +122,24 @@ class BoundedMultipart(MultiPartParser):
 async def parse_upload(request: Request, max_files: int) -> AsyncIterator[FormData]:
     if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "multipart/form-data":
         raise HTTPException(415, "Use a multipart file upload")
-    parser = BoundedMultipart(request, max_files)
+    job = None
+    storage = getattr(request.app.state, "storage", None)
+    if storage is not None and storage.active:
+        received = config.MAX_REQUEST_MB * config.MIB
+        declared = request.headers.get("content-length", "")
+        if declared.isascii() and declared.isdecimal() and len(declared) <= 20:
+            if int(declared) > received:
+                raise HTTPException(413, "Request exceeds the aggregate size limit")
+            received = int(declared)
+        reserved = planned_bytes(received, conversion=not request.url.path.endswith("/identify"))
+        storage.resize(0, reserved)
+        request.state.storage_release = lambda: storage.resize(reserved, 0)
+        request.state.storage_bytes = reserved
+        with anyio.CancelScope(shield=True):
+            job = await anyio.to_thread.run_sync(Job.create)
+            request.state.conversion_job = job
+    parser = BoundedMultipart(request, max_files, job)
+    request.state.disk_parts = parser.disk_parts
     try:
         try:
             async with asyncio.timeout(config.UPLOAD_TIMEOUT_SECONDS):
@@ -132,6 +184,11 @@ def upload_name(upload: UploadFile) -> tuple[str, str]:
 
 
 async def stage_uploads(request: Request, uploads: list[UploadFile], extensions: list[str]) -> Job:
+    if disk_parts := request.state.disk_parts:
+        existing = request.state.conversion_job
+        for index, (upload, extension) in enumerate(zip(uploads, extensions, strict=True)):
+            await anyio.to_thread.run_sync(disk_parts[id(upload)].rename, existing.path / f"input-{index}.{extension}")
+        return existing
     # No cancellation checkpoint between creating the job and registering it.
     with anyio.CancelScope(shield=True):
         job = await anyio.to_thread.run_sync(Job.create)

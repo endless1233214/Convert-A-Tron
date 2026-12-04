@@ -5,7 +5,7 @@ import logging
 import os
 import signal
 import sys
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 import anyio
@@ -29,9 +29,10 @@ async def run_worker(job: Job, operation: str, extension: str, output: str) -> i
                SAL_USE_VCLPLUGIN="svp")
     with anyio.CancelScope(shield=True):
         process = await asyncio.create_subprocess_exec(
-            sys.executable, "-m", "app.worker", operation, str(job.path), extension, output,
+            sys.executable, "-m", "app.worker", operation, str(job.path), extension, output, str(os.getpid()),
             cwd=APP_ROOT, env=env, start_new_session=True, stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            pass_fds=(job.lock,),
         )
     try:
         timeout = config.CONVERSION_TIMEOUT_SECONDS
@@ -46,7 +47,26 @@ async def run_worker(job: Job, operation: str, extension: str, output: str) -> i
             await process.wait()
 
 
-async def convert_job(request: Request, job: Job, operation: str, extension: str, output: str) -> None:
+@asynccontextmanager
+async def worker_slot(request: Request):
+    workers = request.app.state.workers
+    try:
+        workers.acquire_nowait()
+    except anyio.WouldBlock:
+        raise HTTPException(429, "All conversion workers are in use. Try again shortly.",
+                            headers={"Retry-After": "5"}) from None
+    try:
+        yield
+    finally:
+        workers.release()
+
+
+async def convert_job(request: Request, job: Job, operation: str, extension: str, output: str,
+                      *, borrowed: bool = False) -> None:
+    if not borrowed:
+        async with worker_slot(request):
+            await convert_job(request, job, operation, extension, output, borrowed=True)
+        return
     disconnected = False
     code = None
 

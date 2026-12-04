@@ -58,7 +58,7 @@ class Job:
             os.close(self.lock)
 
 
-def sweep_jobs() -> None:
+def sweep_jobs(*, orphaned: bool = False) -> None:
     config.JOBS_DIR.mkdir(parents=True, exist_ok=True)
     cutoff = time.time() - config.JOB_TTL_MINUTES * 60
     for path in config.JOBS_DIR.iterdir():
@@ -71,7 +71,7 @@ def sweep_jobs() -> None:
         try:
             # Active uploads, conversions, and response streams hold this lock.
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if os.fstat(fd).st_mtime < cutoff:
+            if orphaned or os.fstat(fd).st_mtime < cutoff:
                 shutil.rmtree(path)
         except (FileNotFoundError, BlockingIOError):
             continue
@@ -95,7 +95,7 @@ class JobAdmission:
 
     def __init__(self, app):
         self.app = app
-        self.slots = anyio.CapacityLimiter(config.MAX_CONCURRENT_JOBS)
+        self.slots = anyio.CapacityLimiter(config.MAX_UPLOAD_REQUESTS)
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "").removeprefix(scope.get("root_path", ""))
@@ -113,7 +113,7 @@ class JobAdmission:
             try:
                 self.slots.acquire_on_behalf_of_nowait(borrower)
             except anyio.WouldBlock:
-                await JSONResponse({"detail": "All conversion slots are in use. Try again shortly."},
+                await JSONResponse({"detail": "All upload request slots are in use. Try again shortly."},
                                    status_code=429, headers={"Retry-After": "5"})(scope, receive, send)
                 return
             state["slot_release"] = partial(self.slots.release_on_behalf_of, borrower)
@@ -130,5 +130,7 @@ class JobAdmission:
                     with anyio.CancelScope(shield=True):
                         await anyio.to_thread.run_sync(job.close)
             finally:
+                if reserved := state.pop("storage_release", None):
+                    reserved()
                 if release := state.pop("slot_release", None):
                     release()
