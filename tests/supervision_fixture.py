@@ -165,6 +165,16 @@ def suite(lifetime: Lifetime) -> None:
     except Exception as exc:
         assert getattr(exc, "status_code", None) == 503
 
+    prior = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    try:
+        try:
+            launch(lifetime, DATA / "discarded-status", "failure")
+            raise AssertionError("Launch accepted with ignored SIGCHLD")
+        except RuntimeError:
+            pass
+    finally:
+        signal.signal(signal.SIGCHLD, prior)
+
     failed = launch(lifetime, DATA / "failed", "failure").wait()
     assert failed.outcome is Outcome.FAILURE
     denied_publication(failed)

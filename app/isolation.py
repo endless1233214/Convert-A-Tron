@@ -66,7 +66,7 @@ def disable_worker_network(*, retained_input: bool = False) -> None:
             # Landlock protects input bytes. Deny inode metadata changes for retained attempts.
             for name in (b"fchmod", b"fchmodat", b"fchmodat2", b"fchown", b"fchownat", b"utimensat",
                          b"setxattr", b"lsetxattr", b"fsetxattr", b"removexattr", b"lremovexattr",
-                         b"fremovexattr"):
+                         b"fremovexattr", b"setxattrat", b"removexattrat", b"ioctl"):
                 deny(name)
             machine = os.uname().machine
             if machine == "x86_64":

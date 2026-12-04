@@ -81,6 +81,8 @@ class Attempt:
         """Start trusted application code under an open, dirty execution lifetime."""
         require_container_foreground()
         lifetime.require_active()
+        if signal.getsignal(signal.SIGCHLD) is signal.SIG_IGN:
+            raise RuntimeError("Foreground process cannot discard launcher exit status")
         if _supervision_lost:
             raise RuntimeError("Execution supervisor failed; whole-container teardown is required")
         if self._started or self.retained_input.is_relative_to(self.path):
@@ -97,7 +99,7 @@ class Attempt:
         process = subprocess.Popen(
             [sys.executable, "-m", "app.supervision", str(os.getpid()), str(self.path), str(self.retained_input),
              entry, str(timeout), str(limits[0]), str(limits[1])],
-            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
         )
         self._started = True
         _active_launchers.add(process.pid)
@@ -124,11 +126,18 @@ class RunningAttempt:
             return self._finished
         try:
             outcome = Outcome(self.launcher.wait(timeout=max(0, self.deadline - time.monotonic())))
-        except (ValueError, subprocess.TimeoutExpired):
+            # Require the launcher's own terminal acknowledgement. The worker closes
+            # this pipe before entering its sandbox and cannot forge a result.
+            fd = self.launcher.stdout.fileno()
+            os.set_blocking(fd, False)
+            if os.read(fd, 2) != bytes([outcome]):
+                outcome = Outcome.UNCERTAIN
+        except (OSError, ValueError, subprocess.TimeoutExpired):
             outcome = Outcome.UNCERTAIN
         finally:
             with suppress(BrokenPipeError):
                 self.launcher.stdin.close()
+            self.launcher.stdout.close()
         _active_launchers.discard(self.launcher.pid)
         # UNCERTAIN is fatal to the calling foreground service. No cleanup or reuse is safe.
         if outcome is Outcome.UNCERTAIN:
@@ -245,6 +254,7 @@ def _launch(parent: int, attempt: Attempt, entry: str, timeout: float, limit: in
         return Outcome.UNCERTAIN
     prctl(4, 0)
     prctl(36, 1)  # PR_SET_CHILD_SUBREAPER, before creating the worker.
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)  # Keep the leader waitable until the final group signal.
     _check_workspace(attempt.path, limit, inode_limit)
     control = select.poll()
     control.register(0, select.POLLIN | select.POLLHUP | select.POLLERR)
@@ -294,4 +304,5 @@ if __name__ == "__main__":
                           float(timeout), int(limit), int(inode_limit))
     except (OSError, RuntimeError, ValueError):
         outcome = Outcome.UNCERTAIN
+    os.write(1, bytes([outcome]))
     sys.exit(outcome)
