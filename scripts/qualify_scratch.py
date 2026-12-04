@@ -208,16 +208,27 @@ def endurance(container, url, fixtures, seconds):
                     total += size
                 index += 2
                 time.sleep(0.4)
+                if index % 100 == 0:
+                    print(f"Endurance: {index} conversions in {time.monotonic() - start:.1f}s",
+                          file=sys.stderr, flush=True)
         finally:
+            active_error = sys.exception()
             flag.set()
-            check.result()
+            try:
+                check.result()
+            except Exception as monitor_error:
+                if active_error is None:
+                    raise
+                active_error.add_note(f"Concurrent monitor error: {monitor_error}")
     after = counters(container)
     assert len(counts) == len(fixtures) and await_cleanup(container)
+    assert after["pids_limit_hits"] == before["pids_limit_hits"], "Container reached its PID limit"
     elapsed = time.monotonic() - start
     return {"mode": "endurance", "duration_seconds": round(elapsed, 2), "operations": counts,
             "output_bytes": total, "operations_per_minute": round(sum(counts.values()) * 60 / elapsed, 2),
             "cpu_seconds": round((after["cpu_usec"] - before["cpu_usec"]) / 1_000_000, 2),
             "memory_peak_bytes": after["memory_peak_bytes"], "health_samples": len(health),
+            "peak_sampled_pids": max(row["pids_current"] for row in disk),
             "health_median_ms": round(statistics.median(health) * 1000, 1), "health_max_ms": round(max(health) * 1000, 1),
             "peak_sampled_disk_bytes": max(row["scratch_used_bytes:/data"] for row in disk), "remaining_jobs": 0}
 

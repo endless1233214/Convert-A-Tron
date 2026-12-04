@@ -5,10 +5,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
     DATA_DIR=/data \
     REQUIRE_WORKER_ISOLATION=1 \
     PATH=/opt/venv/bin:$PATH
-# The Ubuntu base includes the Pebble service manager, but this image starts
-# Uvicorn directly. Remove the unused Go binary from the runtime/CVE surface.
+# Use the tiny unprivileged init to reap orphaned converter descendants,
+# not the Ubuntu base's unused Pebble service manager.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 python3-venv libseccomp2 \
+    python3 python3-venv libseccomp2 tini \
     ffmpeg libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress \
     poppler-utils ca-certificates fonts-dejavu-core \
     && rm -f /usr/bin/pebble \
@@ -24,4 +24,5 @@ RUN mkdir -p /data/jobs && chown -R 568:568 /app /data
 USER 568:568
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"
+ENTRYPOINT ["/usr/bin/tini","-s","--"]
 CMD ["uvicorn","app.main:app","--host","0.0.0.0","--port","8080","--proxy-headers"]

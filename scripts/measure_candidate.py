@@ -39,10 +39,12 @@ def address(container: str) -> str:
 
 
 def counters(container: str) -> dict:
-    cpu, peak, _, *mounts = docker("exec", container, "sh", "-c",
+    cpu, peak, pids, blocked, _, *mounts = docker("exec", container, "sh", "-c",
                                   "awk '/^usage_usec /{print $2}' /sys/fs/cgroup/cpu.stat; "
-                                  "cat /sys/fs/cgroup/memory.peak; df -k /tmp /data").splitlines()
+                                  "cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/pids.current; "
+                                  "awk '/^max /{print $2}' /sys/fs/cgroup/pids.events; df -k /tmp /data").splitlines()
     return {"cpu_usec": int(cpu), "memory_peak_bytes": int(peak),
+            "pids_current": int(pids), "pids_limit_hits": int(blocked),
             **{f"scratch_used_bytes:{line.split()[-1]}": int(line.split()[2]) * 1024 for line in mounts}}
 
 

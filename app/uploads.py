@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import os
 import re
 import shutil
@@ -25,6 +26,24 @@ class UploadLimit(MultiPartException):
     pass
 
 
+class DiskPart(io.BufferedRandom):
+    """Sequential ingest; let Linux reclaim completed clean page-cache spans."""
+
+    def __init__(self, fd: int):
+        super().__init__(io.FileIO(fd, "r+", closefd=True))
+        self.advised = 0
+
+    def write(self, data):
+        size = super().write(data)
+        end = self.tell()
+        if end - self.advised >= 64 * config.MIB and hasattr(os, "posix_fadvise"):
+            self.flush()
+            os.fdatasync(self.fileno())
+            os.posix_fadvise(self.fileno(), self.advised, end - self.advised, os.POSIX_FADV_DONTNEED)
+            self.advised = end
+        return size
+
+
 class BoundedMultipart(MultiPartParser):
     def __init__(self, request: Request, max_files: int, job: Job | None = None):
         super().__init__(request.headers, self.bounded_stream(request), max_files=max_files,
@@ -43,7 +62,7 @@ class BoundedMultipart(MultiPartParser):
         path = self.job.path / f"part-{self._current_files}"
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
         upload.file.close()
-        upload.file = os.fdopen(fd, "w+b")
+        upload.file = DiskPart(fd)
         self._files_to_close_on_error.append(upload.file)
         self.disk_parts[id(upload)] = path
 

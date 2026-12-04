@@ -246,9 +246,15 @@ jobs:
           test "$expected" = "$actual"
           printf 'Endurance candidate: `%s`\n' "$actual" >> "$GITHUB_STEP_SUMMARY"
       - name: Stage and cancel a multi-gigabyte synthetic WAV when runner headroom permits
-        run: bash scripts/test_disk_scratch.sh convert-a-tron:qualified-amd64 large | tee large.json
+        run: |
+          set -euo pipefail
+          bash scripts/test_disk_scratch.sh convert-a-tron:qualified-amd64 large | tee large.json
+          jq -e '.mode == "large" and (has("skipped") or .input_bytes > 2147483648)' large.json >/dev/null
       - name: Run thirty minutes of mixed-format conversions with a bounded disk
-        run: bash scripts/test_disk_scratch.sh convert-a-tron:qualified-amd64 endurance 1800 | tee endurance.json
+        run: |
+          set -euo pipefail
+          bash scripts/test_disk_scratch.sh convert-a-tron:qualified-amd64 endurance 1800 | tee endurance.json
+          jq -e '.mode == "endurance" and .duration_seconds >= 1800 and .remaining_jobs == 0' endurance.json >/dev/null
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         if: ${{ !cancelled() }}
         with:

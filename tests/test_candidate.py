@@ -284,15 +284,21 @@ with tempfile.TemporaryDirectory(dir=DATA_DIR) as own, tempfile.TemporaryDirecto
     p, q = Path(own), Path(peer)
     (p / "input").write_text("own")
     (q / "private-canary").write_text("peer")
+    def is_service(entry):
+        try:
+            return entry.name.isdigit() and b"app.main:app" in (entry / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            return False
+    service = next(entry for entry in Path("/proc").iterdir() if is_service(entry))
     code = '''
 from pathlib import Path
 import os, sys
 from app.isolation import configure_worker
-own, peer = map(Path, sys.argv[1:])
+own, peer, service = map(Path, sys.argv[1:])
 configure_worker(own)
 assert (own / "input").read_text() == "own"
 (own / "output").write_text("allowed")
-for canary in (peer / "private-canary", Path("/proc/1/environ")):
+for canary in (peer / "private-canary", service / "environ"):
     try:
         canary.read_bytes()
     except PermissionError:
@@ -306,8 +312,28 @@ except PermissionError:
 else:
     raise AssertionError("Out-of-job write was allowed")
 '''
-    subprocess.run([sys.executable, "-c", code, own, peer], check=True)
+    subprocess.run([sys.executable, "-c", code, own, peer, service], check=True)
     assert (p / "output").read_text() == "allowed"
     assert (q / "private-canary").read_text() == "peer"
     assert not (q / "forbidden").exists()
 """)
+
+
+def test_runtime_reaps_an_orphaned_converter_child():
+    launcher = (
+        "import subprocess,sys; print(subprocess.Popen([sys.executable,'-c','import time; time.sleep(0.1)'], "
+        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)"
+    )
+    pid = docker("python", "-c", launcher).decode().strip()
+    assert pid.isdecimal()
+    docker("python", "-c", """
+from pathlib import Path
+import sys, time
+path = Path("/proc") / sys.argv[1]
+for _ in range(50):
+    if not path.exists():
+        break
+    time.sleep(0.05)
+else:
+    raise AssertionError("Orphaned process was not reaped")
+""", pid)
