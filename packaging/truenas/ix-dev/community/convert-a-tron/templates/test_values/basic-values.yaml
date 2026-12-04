@@ -1,0 +1,18 @@
+network:
+  web_port:
+    bind_mode: published
+    port_number: 38086
+    host_ips: [127.0.0.1]
+resources:
+  limits:
+    cpus: 2
+    memory: 4096
+conversion:
+  upload_mib: 500
+  request_mib: 512
+  output_mib: 512
+  spool_mib: 640
+  jobs_mib: 1792
+  jobs: 1
+  timeout_seconds: 180
+  retention_minutes: 60

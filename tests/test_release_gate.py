@@ -84,3 +84,18 @@ def test_changed_artifact_is_rejected(tmp_path):
     (evidence / "regression.txt").write_text("changed after qualification")
     with pytest.raises(ValueError, match="Artifact fingerprint changed"):
         oci_release.assemble(tmp_path, tmp_path / "release", REVISION)
+
+
+def test_separately_retained_report_must_match_candidate(tmp_path):
+    import shutil
+
+    evidence, layout, _, _ = bundle(tmp_path, "amd64")
+    oci_release.certify(evidence, layout, "amd64", REVISION)
+    reports = tmp_path / "reports"
+    independent = reports / "qualification-amd64"
+    shutil.copytree(evidence, independent, ignore=shutil.ignore_patterns("*.tar"))
+    tampered = evidence / "regression.txt"
+    tampered.write_text("replaced after the report was uploaded")
+    oci_release.certify(evidence, layout, "amd64", REVISION)
+    with pytest.raises(ValueError, match="separately retained report"):
+        oci_release.assemble(tmp_path, tmp_path / "release", REVISION, reports)

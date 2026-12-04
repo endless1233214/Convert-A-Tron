@@ -145,16 +145,71 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  rehearse:
+    name: Rehearse isolated registry on Linux ${{ matrix.arch }}
+    needs: qualify
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.14"
+      - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5
+        with:
+          daemon-config: '{"features":{"containerd-snapshotter":true}}'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: candidate-*
+          path: candidates
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: qualification-*
+          path: reports
+          digest-mismatch: error
+      - name: Assemble, transfer, and run the candidate by digest
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+          python -m pip install --disable-pip-version-check pyyaml==6.0.4
+          revision=$(git rev-parse HEAD)
+          python scripts/oci_release.py assemble candidates rehearsal-layout "$revision" --reports reports
+          bash scripts/test_registry.sh rehearsal-layout "$revision" "$ARCH" | tee registry-rehearsal.txt
+      - name: Retain rehearsal evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: registry-rehearsal-${{ matrix.arch }}
+          path: registry-rehearsal.txt
+          if-no-files-found: warn
+          retention-days: 30
+
   publish:
     name: Publish already-qualified manifests
-    needs: qualify
+    needs: [qualify, rehearse]
     if: >-
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
       inputs.publish == true &&
       github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner &&
-      needs.qualify.result == 'success'
+      needs.qualify.result == 'success' &&
+      needs.rehearse.result == 'success'
     runs-on: ubuntu-24.04
     environment: ghcr-release
     concurrency:
@@ -174,12 +229,19 @@ jobs:
         with:
           pattern: candidate-*
           path: candidates
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: qualification-*
+          path: reports
+          digest-mismatch: error
       - name: Verify both bundles and assemble the OCI index
-        run: python scripts/oci_release.py assemble candidates release-layout "$GITHUB_SHA"
+        run: python scripts/oci_release.py assemble candidates release-layout "$GITHUB_SHA" --reports reports
       - name: Transfer without rebuilding
         env:
           RELEASE_VERSION: ${{ inputs.version }}
-          UPDATE_LATEST: ${{ inputs.update_latest }}
+          RELEASE_APPROVED: ${{ inputs.publish }}
+          RELEASE_UPDATE_LATEST: ${{ inputs.update_latest }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -188,11 +250,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y skopeo
           printf '%s' "$GHCR_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
-          digest=$(jq -er '.manifests[0].digest' release-layout/index.json)
-          tags=("$RELEASE_VERSION" "sha-$GITHUB_SHA")
-          if [[ "$UPDATE_LATEST" == true ]]; then tags+=(latest); fi
-          for tag in "${tags[@]}"; do
-            skopeo copy --all --preserve-digests --digestfile "$RUNNER_TEMP/published-digest" \
-              oci:release-layout:release "docker://$image:$tag"
-            test "$(cat "$RUNNER_TEMP/published-digest")" = "$digest"
-            printf 'Published `%s:%s@%s`\n' "$image" "$tag" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          flags=()
+          if [[ "$RELEASE_UPDATE_LATEST" == true ]]; then flags+=(--update-latest); fi
+          python -m scripts.transfer_oci release-layout "$image" "$GITHUB_SHA" "$RELEASE_VERSION" "${flags[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
