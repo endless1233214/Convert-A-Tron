@@ -1,0 +1,8 @@
+images:
+  image:
+    repository: ghcr.io/endless1233214/convert-a-tron
+    # Staging only. Replace with the approved release tag AND released OCI index digest.
+    tag: "v0.3.0@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+consts:
+  container_name: convert-a-tron
+  internal_port: 8080

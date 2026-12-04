@@ -1,0 +1,38 @@
+{% set tpl = ix_lib.base.render.Render(values) %}
+{% set cfg = values.conversion %}
+{% if cfg.request_mib <= cfg.upload_mib %}
+  {% do tpl.funcs.fail("Aggregate request limit must exceed the per-file limit to allow multipart headers.") %}
+{% endif %}
+{% if cfg.spool_mib < cfg.request_mib * cfg.jobs %}
+  {% do tpl.funcs.fail("Upload spool must hold at least one aggregate request per conversion slot.") %}
+{% endif %}
+{% if cfg.jobs_mib < (cfg.request_mib + 2 * cfg.output_mib + 64) * cfg.jobs %}
+  {% do tpl.funcs.fail("Job scratch must hold input, working files, and output for every conversion slot.") %}
+{% endif %}
+{% if values.resources.limits.memory < cfg.spool_mib + cfg.jobs_mib + 768 * cfg.jobs %}
+  {% do tpl.funcs.fail("Increase container memory or reduce scratch and concurrency limits.") %}
+{% endif %}
+{% if not tpl.funcs.match_regex(values.images.image.tag, '^v[0-9]+[.][0-9]+[.][0-9]+@sha256:[a-f0-9]{64}$') %}
+  {% do tpl.funcs.fail("The catalog image requires a version tag and SHA-256 digest.") %}
+{% endif %}
+
+{% set c = tpl.add_container(values.consts.container_name, "image") %}
+{% do c.set_user(568, 568) %}
+{% do c.set_init(true) %}
+{% do c.set_read_only(true) %}
+{% do c.set_pull_policy("missing") %}
+{% do c.add_security_opt("no-new-privileges", true) %}
+{% do c.healthcheck.use_built_in() %}
+{% do c.add_port(values.network.web_port, {"container_port": values.consts.internal_port}) %}
+{% do tpl.portals.add(values.network.web_port, {"path": "/", "scheme": "http"}) %}
+{% do c.environment.add_env("MAX_UPLOAD_MB", cfg.upload_mib) %}
+{% do c.environment.add_env("MAX_REQUEST_MB", cfg.request_mib) %}
+{% do c.environment.add_env("MAX_OUTPUT_MB", cfg.output_mib) %}
+{% do c.environment.add_env("MAX_CONCURRENT_JOBS", cfg.jobs) %}
+{% do c.environment.add_env("CONVERSION_TIMEOUT_SECONDS", cfg.timeout_seconds) %}
+{% do c.environment.add_env("JOB_TTL_MINUTES", cfg.retention_minutes) %}
+{% do c.add_storage("/tmp", {"type": "tmpfs", "tmpfs_config": {"size": cfg.spool_mib, "mode": "0700", "uid": 568, "gid": 568}}) %}
+{% do c.add_storage("/data", {"type": "tmpfs", "tmpfs_config": {"size": cfg.jobs_mib, "mode": "0700", "uid": 568, "gid": 568}}) %}
+{% set rendered = tpl.render() %}
+{% do rendered.services[values.consts.container_name].deploy.resources.limits.update({"pids": 256}) %}
+{{ rendered | tojson }}
