@@ -47,5 +47,8 @@ for attempt in $(seq 1 45); do
     sleep 1
 done
 
-CONVERTATRON_SMOKE_URL="http://$address" CONVERTATRON_SMOKE_CONTAINER="$name" \
-    python -m pytest -q tests/test_candidate.py
+if ! CONVERTATRON_SMOKE_URL="http://$address" CONVERTATRON_SMOKE_CONTAINER="$name" \
+    python -m pytest -q tests/test_candidate.py; then
+    docker logs --tail 60 "$name" >&2
+    exit 1
+fi

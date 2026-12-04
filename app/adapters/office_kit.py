@@ -53,15 +53,11 @@ def export_pdf(source: Path, destination: Path, profile: Path) -> None:
     if not office:
         raise ValueError("LibreOfficeKit initialization failed")
     kit = vtable(office, KitClass)
-    try:
-        doc = kit.load_options(office, source.as_uri().encode(), b"EnableMacrosExecution=false,Batch=true")
-        if not doc:
-            failure(kit, office)
-        methods = vtable(doc, DocClass)
-        try:
-            if not methods.save(doc, destination.as_uri().encode(), b"pdf", None):
-                failure(kit, office)
-        finally:
-            methods.destroy(doc)
-    finally:
-        kit.destroy(office)
+    doc = kit.load_options(office, source.as_uri().encode(), b"EnableMacrosExecution=false,Batch=true")
+    if not doc:
+        failure(kit, office)
+    methods = vtable(doc, DocClass)
+    if not methods.save(doc, destination.as_uri().encode(), b"pdf", None):
+        failure(kit, office)
+    # This API is called only from a single-job worker. Keep the engine alive
+    # through PDF validation and let the OS release the native handles at exit.
