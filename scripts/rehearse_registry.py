@@ -55,6 +55,21 @@ def rehearse(layout: Path, registry: Registry, container: str, revision: str, ve
     require(registry.require_manifest(f":sha-{revision}", index) is not None, "Commit-specific tag changed")
     print("Conflicting version was rejected without overwriting")
 
+    # The second repository is isolated from the successfully qualified tags above.
+    shadow = Registry(registry.image + "-conflict", rehearsal=True)
+    sha_tag = f"sha-{revision}"
+    subprocess.run(["skopeo", "copy", "--preserve-digests", "--src-tls-verify=false", "--dest-tls-verify=false",
+                    f"docker://{registry.image}@{platform_digest}", f"docker://{shadow.image}:{sha_tag}"], check=True)
+    try:
+        transfer(layout, shadow, revision, version)
+    except ValueError as exc:
+        require(f"Immutable tag {sha_tag} already names a different digest" in str(exc), "Unexpected conflict failure")
+    else:
+        raise RuntimeError("Transfer overwrote an existing commit tag")
+    shadow.require_manifest(f":{sha_tag}", platform_digest)
+    require(shadow.read_manifest(f":{version}") is None, "Version published despite a conflicting commit tag")
+    print("Conflicting commit tag was rejected before writing the version")
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)

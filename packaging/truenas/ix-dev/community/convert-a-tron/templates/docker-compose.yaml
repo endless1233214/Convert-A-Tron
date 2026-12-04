@@ -21,7 +21,7 @@
 {% do c.set_init(true) %}
 {% do c.set_read_only(true) %}
 {% do c.set_pull_policy("missing") %}
-{% do c.add_security_opt("no-new-privileges", true) %}
+{# The catalog library already adds no-new-privileges=true; the render test enforces it. #}
 {% do c.healthcheck.use_built_in() %}
 {% do c.add_port(values.network.web_port, {"container_port": values.consts.internal_port}) %}
 {% do tpl.portals.add(values.network.web_port, {"path": "/", "scheme": "http"}) %}

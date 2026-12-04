@@ -18,7 +18,7 @@ trap cleanup EXIT
 
 git init --quiet "$workspace/apps"
 git -C "$workspace/apps" remote add origin https://github.com/truenas/apps.git
-git -C "$workspace/apps" sparse-checkout set .github/scripts library/2.3.22
+git -C "$workspace/apps" sparse-checkout set .github/scripts library
 git -C "$workspace/apps" fetch --quiet --depth 1 --filter=blob:none origin "$catalog_revision"
 git -C "$workspace/apps" checkout --quiet --detach FETCH_HEAD
 mkdir -p "$workspace/apps/${app%/*}"
@@ -42,8 +42,14 @@ PY
 import sys
 from pathlib import Path
 sys.path.insert(0, ".github/scripts")
+from common import read_yaml
+from generate_metadata import build_item
 from prepare_libs import prepare_app_libs
-prepare_app_libs(Path(sys.argv[1]))
+app = Path(sys.argv[1])
+metadata = read_yaml(app / "app.yaml")
+assert build_item(metadata) == read_yaml(app / "item.yaml")
+assert read_yaml(Path("library/hashes.yaml"))[metadata["lib_version"]] == metadata["lib_version_hash"]
+prepare_app_libs(app)
 PY
 )
 
