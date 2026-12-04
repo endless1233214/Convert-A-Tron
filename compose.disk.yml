@@ -1,0 +1,30 @@
+services:
+  convert-a-tron:
+    image: "${CONVERT_A_TRON_IMAGE:?Select an owner-approved immutable image digest}"
+    restart: unless-stopped
+    ports:
+      - "${CONVERT_A_TRON_PORT:-8080}:8080"
+    environment:
+      SCRATCH_MODE: disk
+      DATA_DIR: /data
+      DISK_BUDGET_MB: "${DISK_BUDGET_MB:?Set the application reservation budget in MiB}"
+      DISK_MOUNT_LIMIT_MB: "${DISK_MOUNT_LIMIT_MB:?Set maximum visible filesystem capacity in MiB}"
+      MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-500}"
+      MAX_REQUEST_MB: "${MAX_REQUEST_MB:-512}"
+      MAX_OUTPUT_MB: "${MAX_OUTPUT_MB:-512}"
+      MAX_CONCURRENT_JOBS: "${MAX_CONCURRENT_JOBS:-1}"
+      MAX_UPLOAD_REQUESTS: "${MAX_UPLOAD_REQUESTS:-1}"
+      MAX_STAGED_UPLOADS: "${MAX_STAGED_UPLOADS:-2}"
+      MAX_STAGED_MB: "${MAX_STAGED_MB:-1000}"
+    volumes:
+      - type: bind
+        source: "${CONVERT_A_TRON_SCRATCH:?Set an existing dedicated quota-controlled mount}"
+        target: /data
+        bind:
+          create_host_path: false
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    read_only: true
+    pids_limit: 256
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    mem_limit: "${CONVERT_A_TRON_MEMORY:-4g}"

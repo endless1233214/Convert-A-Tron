@@ -25,9 +25,13 @@ Upstream coordination and submission are pending owner approval. Meeting the tec
 
 Introduce content-based intake, a directed capability registry, isolated adapter execution and a single-upload UI while preserving the dedicated pages and previously qualified direct pairs. See [capabilities](CAPABILITIES.md), [API](API.md) and [resource qualification](RESOURCE-LIMITS.md).
 
-## Recommended next · Deployment safety and worker boundaries
+## Milestone 004A · Storage, worker boundaries and deployment qualification
 
-Qualify the catalog package on an authorized disposable TrueNAS appliance: install, edit, restart, upgrade, rollback and uninstall with a separately approved immutable image. Exercise the actual Dockge UI, confirm TLS/private access and host quotas for disk-backed jobs, and measure sustained, larger workloads with realistic NAS memory. Preserve tmpfs as the baseline. Review stronger worker filesystem boundaries and fair scheduling before adding a wider parser surface or asynchronous jobs. Do not touch production or submit upstream until approved.
+Use independently bounded upload admission, staged storage and worker scheduling. Enforce mandatory per-job Landlock in the Linux image and retain bounded tmpfs alongside dedicated disk-backed scratch. The app still uses in-process single-use leases. See [deployment qualification](DEPLOYMENT.md) for appliance and Dockge procedures; actual management UI tests require an authorized disposable host and accessible immutable candidates. Do not touch production or submit upstream until approved.
+
+## Milestone 004B · Asynchronous queues and batch conversion
+
+Design restart-safe authorized job records, fair scheduling, bounded batch fan-out, progress and cancellation on top of the storage and sandbox primitives. Reuse existing direct edges rather than introducing automatic chaining. Evaluate descendant reaping across service failure and fault recovery on the deployment target before making long-running jobs persistent.
 
 ## Later · Capability expansion
 

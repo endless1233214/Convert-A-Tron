@@ -273,3 +273,41 @@ HTTPServer(("127.0.0.1", 18081), Probe).serve_forever()
     finally:
         probe.terminate()
         probe.wait(timeout=5)
+
+
+def test_worker_reads_own_files_and_cannot_access_peer_or_service():
+    docker("python", "-c", r"""
+import os, subprocess, sys, tempfile
+from pathlib import Path
+from app.config import DATA_DIR
+with tempfile.TemporaryDirectory(dir=DATA_DIR) as own, tempfile.TemporaryDirectory(dir=DATA_DIR) as peer:
+    p, q = Path(own), Path(peer)
+    (p / "input").write_text("own")
+    (q / "private-canary").write_text("peer")
+    code = '''
+from pathlib import Path
+import os, sys
+from app.isolation import configure_worker
+own, peer = map(Path, sys.argv[1:])
+configure_worker(own)
+assert (own / "input").read_text() == "own"
+(own / "output").write_text("allowed")
+for canary in (peer / "private-canary", Path("/proc/1/environ")):
+    try:
+        canary.read_bytes()
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("Out-of-job read was allowed")
+try:
+    (peer / "forbidden").write_bytes(b"benign canary")
+except PermissionError:
+    pass
+else:
+    raise AssertionError("Out-of-job write was allowed")
+'''
+    subprocess.run([sys.executable, "-c", code, own, peer], check=True)
+    assert (p / "output").read_text() == "allowed"
+    assert (q / "private-canary").read_text() == "peer"
+    assert not (q / "forbidden").exists()
+""")

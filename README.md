@@ -21,6 +21,8 @@ For development builds, clone the repo and run `docker compose up -d --build` fr
 
 For Dockge, create a lowercase `convert-a-tron` stack and paste [compose.dockge.yml](compose.dockge.yml) into the editor. Set `CONVERT_A_TRON_IMAGE` to an owner-approved immutable image reference such as `ghcr.io/endless1233214/convert-a-tron@sha256:<index-digest>`. Set `CONVERT_A_TRON_PORT` if port 8080 is occupied. To roll back, set the previous approved digest and redeploy the same configuration. [Qualification and rollback](docs/RELEASE.md)
 
+For a dedicated, administrator-verified disk scratch mount use [compose.disk.yml](compose.disk.yml). The standard Linux image requires Landlock ABI 3+ for conversion. See [disposable deployment qualification](docs/DEPLOYMENT.md) for both profiles and lifecycle testing instructions.
+
 On a Docker-based TrueNAS release, use **Apps → Discover → Install via YAML** with the same image-based Compose file. Replace variable references with explicit values if your installation has no Compose `.env` file. Keep the writable `/data` mount dedicated to this app. With a host path, grant UID/GID 568 access and confirm the filesystem supports directory locking. Formal Community Apps inclusion is a project objective. [TrueNAS custom apps](https://apps.truenas.com/managing-apps/installing-custom-apps/) · [Catalog roadmap](docs/ROADMAP.md)
 
 ## Resource limits and retention
@@ -32,7 +34,10 @@ Limits marked MiB use 1,048,576 bytes per MiB. Set environment variables through
 | `MAX_UPLOAD_MB` | 500 | MiB per uploaded file |
 | `MAX_REQUEST_MB` | Upload limit + 12 | MiB for the entire multipart request, including headers |
 | `MAX_FILES` | 8 | Files per PDF merge |
-| `MAX_CONCURRENT_JOBS` | 1 | Active uploads, retained uploads, conversions, and downloads per API process |
+| `MAX_CONCURRENT_JOBS` | 1 | Active worker subprocesses per API process |
+| `MAX_UPLOAD_REQUESTS` | Concurrent job setting | In-flight upload and direct request count |
+| `MAX_STAGED_UPLOADS` | 2 | Retained upload count, separate from worker slots |
+| `MAX_STAGED_MB` | Per-file limit × staged count | Aggregate retained input MiB |
 | `UPLOAD_TIMEOUT_SECONDS` | 300 | Multipart intake deadline |
 | `CONVERSION_TIMEOUT_SECONDS` | 180 | Worker wall-clock and per-process CPU limits |
 | `IDENTIFICATION_TIMEOUT_SECONDS` | 15 | Probe deadline, capped at the conversion deadline |
@@ -44,7 +49,7 @@ Limits marked MiB use 1,048,576 bytes per MiB. Set environment variables through
 | `JOB_TTL_MINUTES` | 60 | Inactive job lifetime |
 | `JOB_SWEEP_SECONDS` | 60 | Sweep interval after startup |
 
-Completed or failed jobs are removed as the request ends. An identified upload can hold its existing slot until a user converts, cancels, or reaches the session deadline. Unlocked abandoned jobs are removed at startup or by periodic cleanup after their TTL. A successful download holds a job lock until its response is sent. Multipart files larger than the spool threshold use `/tmp`, which the Compose templates mount as a 1 GiB tmpfs. A named `/data` volume is not an enforceable quota. See [scratch budgets and quota-backed deployment](docs/RESOURCE-LIMITS.md).
+Completed or failed jobs are removed as the request ends. Retained uploads consume staged storage, not worker slots, until conversion, cancellation or expiry. A download holds the job lock while streaming. Disk mode writes multipart file bytes directly into the job; the legacy and tmpfs modes spool large multipart parts before staging. A plain named volume is not an enforceable quota. See [scratch budgets and quota-backed deployment](docs/RESOURCE-LIMITS.md).
 
 ## Security and privacy
 

@@ -1,0 +1,51 @@
+name: Temporary Office sandbox diagnostic
+on:
+  pull_request:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  trace:
+    if: github.head_ref == 'codex/milestone-004a-storage-isolation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5
+        with:
+          daemon-config: '{"features":{"containerd-snapshotter":true}}'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: candidate-amd64
+          path: baseline
+          github-token: ${{ github.token }}
+          run-id: 47421428792
+          digest-mismatch: error
+      - name: Trace benign Office startup
+        run: |
+          set -euo pipefail
+          sha=c49ba75400e3011d6fba7ca0d9bfa75af8c0fbbc07dddffcb80994dca4de51a4
+          test "$(sha256sum baseline/candidate.oci.tar | cut -d' ' -f1)" = "$sha"
+          docker load --input baseline/candidate.oci.tar
+          if ! command -v strace; then sudo apt-get update && sudo apt-get install -y strace; fi
+          docker run -d --name cat-office-diagnostic --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges=true --tmpfs /data:size=32m,uid=568,gid=568,mode=0700 \
+            --mount "type=bind,src=$PWD/app,dst=/app/app,readonly" \
+            --mount "type=bind,src=$PWD/scripts/diagnose_office.py,dst=/app/diagnose_office.py,readonly" \
+            --entrypoint python convert-a-tron:qualified-amd64 /app/diagnose_office.py
+          trap 'docker rm -fv cat-office-diagnostic || true' EXIT
+          pid=$(docker inspect --format '{{.State.Pid}}' cat-office-diagnostic)
+          sudo timeout 35 strace -f -e trace=%file,process,connect -s 190 -o "$RUNNER_TEMP/office-trace" -p "$pid" &
+          tracer=$!
+          for attempt in $(seq 1 60); do
+            if sudo test -s "$RUNNER_TEMP/office-trace"; then break; fi
+            sleep 0.1
+          done
+          docker exec cat-office-diagnostic touch /data/start
+          docker wait cat-office-diagnostic
+          docker logs cat-office-diagnostic
+          wait "$tracer" || true
+          sudo grep -E 'EACCES|EPERM|SIGSEGV|SIGABRT|exited with|<unfinished ...>' "$RUNNER_TEMP/office-trace" | cut -c1-300 | tail -160 || true
