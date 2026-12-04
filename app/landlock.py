@@ -42,7 +42,7 @@ def prctl(option: int, argument: int) -> None:
         raise OSError(ctypes.get_errno(), "Could not configure process security")
 
 
-def restrict_filesystem(job: Path) -> int:
+def restrict_filesystem(job: Path, *, retained_input: Path | None = None) -> int:
     """Require ABI 3 (truncate) and add optional device/IPC protections."""
     libseccomp = ctypes.CDLL("libseccomp.so.2")
     libseccomp.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
@@ -68,16 +68,23 @@ def restrict_filesystem(job: Path) -> int:
     attr_size = 24 if abi >= 6 else 16 if abi >= 4 else 8
     fd = sys(create, ctypes.byref(attr), ctypes.c_size_t(attr_size), ctypes.c_uint(0))
 
-    def allow(path: Path, access: int, *, optional: bool = False) -> None:
+    def allow(path: Path, access: int, *, optional: bool = False, canonical: bool = False) -> None:
+        import stat
+
+        flags = os.O_PATH | os.O_CLOEXEC
+        if canonical:
+            flags |= os.O_NOFOLLOW
         try:
-            parent = os.open(path, os.O_PATH | os.O_CLOEXEC)
+            parent = os.open(path, flags)
         except FileNotFoundError:
             if optional:
                 return
             raise
         try:
-            import stat
-            if not stat.S_ISDIR(os.fstat(parent).st_mode):
+            info = os.fstat(parent)
+            if canonical and (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1):
+                raise RuntimeError("Invalid retained input identity")
+            if not stat.S_ISDIR(info.st_mode):
                 access &= EXECUTE | READ_FILE | WRITE_FILE | TRUNCATE | IOCTL_DEV
             rule = PathRule(access, parent)
             sys(add, ctypes.c_int(fd), ctypes.c_int(1), ctypes.byref(rule), ctypes.c_uint(0))
@@ -93,6 +100,8 @@ def restrict_filesystem(job: Path) -> int:
         allow(Path("/dev/null"), READ_FILE | WRITE_FILE)
         allow(Path("/dev/urandom"), READ_FILE)
         allow(job, JOB_ACCESS)
+        if retained_input is not None:
+            allow(retained_input, READ_FILE, canonical=True)
         prctl(38, 1)  # PR_SET_NO_NEW_PRIVS
         sys(restrict, ctypes.c_int(fd), ctypes.c_uint(0))
     finally:
