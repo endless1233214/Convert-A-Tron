@@ -1,0 +1,112 @@
+"""Disposable execution lifetime record, separate from any queue or runtime authority."""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import stat
+import uuid
+from contextlib import contextmanager, suppress
+from pathlib import Path
+
+HEX_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def _identifier(value: object) -> bool:
+    return isinstance(value, str) and HEX_ID.fullmatch(value) is not None
+
+
+def _record(root: int, name: str) -> dict:
+    fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW, dir_fd=root)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+            raise RuntimeError("Unsafe lifetime record")
+        data = stream.read(1025)
+        if len(data) > 1024:
+            raise RuntimeError("Invalid lifetime record")
+        value = json.loads(data)
+    if not isinstance(value, dict):
+        raise RuntimeError("Invalid lifetime record")
+    return value
+
+
+def _save(root: int, state: dict) -> None:
+    name = f".lifetime-{uuid.uuid4().hex}"
+    fd = os.open(name, os.O_WRONLY | os.O_EXCL | os.O_CREAT | os.O_CLOEXEC, 0o600, dir_fd=root)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(json.dumps(state, separators=(",", ":")).encode())
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, "lifetime.json", src_dir_fd=root, dst_dir_fd=root)
+        os.fsync(root)
+    finally:
+        with suppress(FileNotFoundError):
+            os.unlink(name, dir_fd=root)
+
+
+class Lifetime:
+    """A mount lock plus dirty-epoch gate. Only the offline operator attests teardown."""
+
+    def __init__(self, root: int, state: dict):
+        self._root = root
+        self._state = state
+
+    @classmethod
+    @contextmanager
+    def open(cls, control: Path, *, recovery: bool = False):
+        # 'recover.json' is created through a trusted offline operation, never from HTTP.
+        root = os.open(control, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        lock = None
+        try:
+            info = os.fstat(root)
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise RuntimeError("Unsafe control directory")
+            lock = os.open(".lock", os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600, dir_fd=root)
+            info = os.fstat(lock)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+                raise RuntimeError("Unsafe control lock")
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                state = _record(root, "lifetime.json")
+            except FileNotFoundError:
+                state = {"store": uuid.uuid4().hex, "dirty": None, "used": None}
+
+            if (set(state) != {"store", "dirty", "used"} or not _identifier(state["store"])
+                    or any(value is not None and not _identifier(value) for value in (state["dirty"], state["used"]))):
+                raise RuntimeError("Invalid execution lifetime state")
+
+            if state["dirty"] is not None:
+                if not recovery:
+                    raise RuntimeError("Dirty execution lifetime requires offline approval")
+                approval = _record(root, "recover.json")
+                nonce = approval.get("nonce")
+                if (set(approval) != {"store", "dirty", "nonce"} or approval["store"] != state["store"]
+                        or approval["dirty"] != state["dirty"] or not _identifier(nonce)
+                        or nonce == state["used"]):
+                    raise RuntimeError("Recovery approval does not match this dirty lifetime")
+                state["used"] = nonce
+            elif recovery:
+                raise RuntimeError("No dirty lifetime to recover")
+
+            # Changing the epoch and recording consumption are one durable replacement.
+            state["dirty"] = uuid.uuid4().hex
+            _save(root, state)
+            if recovery:
+                os.unlink("recover.json", dir_fd=root)
+                os.fsync(root)
+            yield cls(root, state)
+        finally:
+            if lock is not None:
+                os.close(lock)
+            os.close(root)
+
+    def finish(self) -> None:
+        """Call only after every registered attempt and service writer is positively fenced."""
+        from .supervision import require_quiescence
+
+        require_quiescence()
+        self._state["dirty"] = None
+        _save(self._root, self._state)

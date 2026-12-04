@@ -24,7 +24,7 @@ class ArgumentComparison(ctypes.Structure):
     ]
 
 
-def disable_worker_network() -> None:
+def disable_worker_network(*, retained_input: bool = False) -> None:
     """Install an inherited Linux filter before any conversion parser runs."""
     seccomp = ctypes.CDLL("libseccomp.so.2")
     seccomp.seccomp_init.argtypes = [ctypes.c_uint32]
@@ -52,19 +52,30 @@ def disable_worker_network() -> None:
             raise RuntimeError("Could not add a worker isolation rule")
 
     try:
-        deny(b"socket", unix_only=True)
-        deny(b"socketpair", unix_only=True)
+        deny(b"socket", unix_only=not retained_input)
+        deny(b"socketpair", unix_only=not retained_input)
         for name in (b"io_uring_setup", b"io_uring_enter", b"io_uring_register",
                      b"setsid", b"setpgid", b"unshare", b"setns", b"ptrace",
                      b"pidfd_getfd", b"process_vm_readv", b"process_vm_writev"):
             deny(name)
+        if retained_input:
+            # ABI 3–5 do not scope signals. Retained attempts cannot signal their supervisor.
+            for name in (b"kill", b"tkill", b"tgkill", b"pidfd_send_signal", b"rt_sigqueueinfo",
+                         b"rt_tgsigqueueinfo"):
+                deny(name)
+            # Landlock protects input bytes. Deny inode metadata changes for retained attempts.
+            for name in (b"chmod", b"fchmod", b"fchmodat", b"fchmodat2", b"chown", b"fchown",
+                         b"lchown", b"fchownat", b"utime", b"utimes", b"futimesat", b"utimensat",
+                         b"setxattr", b"lsetxattr", b"fsetxattr", b"removexattr", b"lremovexattr",
+                         b"fremovexattr"):
+                deny(name)
         if seccomp.seccomp_load(context):
             raise RuntimeError("Could not activate worker isolation")
     finally:
         seccomp.seccomp_release(context)
 
 
-def configure_worker(job=None) -> None:
+def configure_worker(job=None, *, retained_input=None) -> None:
     resource.setrlimit(resource.RLIMIT_CPU, (config.CONVERSION_TIMEOUT_SECONDS, config.CONVERSION_TIMEOUT_SECONDS))
     output = config.MAX_OUTPUT_MB * config.MIB
     resource.setrlimit(resource.RLIMIT_FSIZE, (output, output))
@@ -73,12 +84,12 @@ def configure_worker(job=None) -> None:
         prctl(4, 0)  # PR_SET_DUMPABLE: block same-UID inspection by sibling processes.
         memory = config.WORKER_MEMORY_MB * config.MIB
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
-        disable_worker_network()
-        if config.REQUIRE_WORKER_ISOLATION:
+        disable_worker_network(retained_input=retained_input is not None)
+        if config.REQUIRE_WORKER_ISOLATION or retained_input is not None:
             if job is None:
                 raise RuntimeError("A private job directory is required")
-            restrict_filesystem(job)
-    elif config.REQUIRE_WORKER_ISOLATION:
+            restrict_filesystem(job, retained_input=retained_input)
+    elif config.REQUIRE_WORKER_ISOLATION or retained_input is not None:
         raise RuntimeError("Worker isolation requires Linux")
 
 

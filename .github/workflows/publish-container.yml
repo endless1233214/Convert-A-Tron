@@ -117,6 +117,7 @@ jobs:
           docker compose -f docker-compose.yml config --quiet
           docker compose -f compose.dockge.yml config --quiet
           sh scripts/test_candidate.sh "convert-a-tron:qualified-$ARCH" | tee -a evidence/regression.txt
+          python scripts/test_supervision.py "convert-a-tron:qualified-$ARCH" | tee -a evidence/regression.txt
           sh scripts/test_rollback.sh "convert-a-tron:qualified-$ARCH" "$ARCH" | tee -a evidence/regression.txt
           sh scripts/test_resource_budget.sh "convert-a-tron:qualified-$ARCH" | tee evidence/resource.json
           sed 's/^/Resource benchmark: /' evidence/resource.json >> evidence/regression.txt
