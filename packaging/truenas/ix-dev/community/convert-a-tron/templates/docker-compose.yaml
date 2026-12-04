@@ -1,5 +1,6 @@
 {% set tpl = ix_lib.base.render.Render(values) %}
 {% set cfg = values.conversion %}
+{% set worker_memory_mib = 1536 %}
 {% if cfg.request_mib <= cfg.upload_mib %}
   {% do tpl.funcs.fail("Aggregate request limit must exceed the per-file limit to allow multipart headers.") %}
 {% endif %}
@@ -9,7 +10,7 @@
 {% if cfg.jobs_mib < (cfg.request_mib + 2 * cfg.output_mib + 64) * cfg.jobs %}
   {% do tpl.funcs.fail("Job scratch must hold input, working files, and output for every conversion slot.") %}
 {% endif %}
-{% if values.resources.limits.memory < cfg.spool_mib + cfg.jobs_mib + 768 * cfg.jobs %}
+{% if values.resources.limits.memory < cfg.spool_mib + cfg.jobs_mib + worker_memory_mib * cfg.jobs + 128 %}
   {% do tpl.funcs.fail("Increase container memory or reduce scratch and concurrency limits.") %}
 {% endif %}
 {% if not tpl.funcs.match_regex(values.images.image.tag, '^v[0-9]+[.][0-9]+[.][0-9]+@sha256:[a-f0-9]{64}$') %}
@@ -31,6 +32,7 @@
 {% do c.environment.add_env("MAX_CONCURRENT_JOBS", cfg.jobs) %}
 {% do c.environment.add_env("CONVERSION_TIMEOUT_SECONDS", cfg.timeout_seconds) %}
 {% do c.environment.add_env("JOB_TTL_MINUTES", cfg.retention_minutes) %}
+{% do c.environment.add_env("WORKER_MEMORY_MB", worker_memory_mib) %}
 {% do c.add_storage("/tmp", {"type": "tmpfs", "tmpfs_config": {"size": cfg.spool_mib, "mode": "0700", "uid": 568, "gid": 568}}) %}
 {% do c.add_storage("/data", {"type": "tmpfs", "tmpfs_config": {"size": cfg.jobs_mib, "mode": "0700", "uid": 568, "gid": 568}}) %}
 {% set rendered = tpl.render() %}

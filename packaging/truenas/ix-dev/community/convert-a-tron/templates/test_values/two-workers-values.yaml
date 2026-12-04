@@ -1,7 +1,7 @@
 network:
   web_port:
     bind_mode: published
-    port_number: 30181
+    port_number: 38087
     host_ips: [127.0.0.1]
 resources:
   limits:

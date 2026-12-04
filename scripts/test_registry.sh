@@ -12,7 +12,7 @@ cleanup() {
 trap cleanup EXIT
 
 docker run --detach --name "$registry" --publish 127.0.0.1::5000 \
-    registry:3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc2746917
+    registry:3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
 address=$(docker port "$registry" 5000/tcp)
 for attempt in $(seq 1 30); do
     if curl --fail --silent --max-time 2 "http://$address/v2/" >/dev/null; then break; fi
