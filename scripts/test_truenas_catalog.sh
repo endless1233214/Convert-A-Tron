@@ -3,7 +3,7 @@ set -euo pipefail
 repository=$1
 index_digest=$2
 catalog_revision=bc2737dfe9b0ea3e7b88af58f1e0e836c2e8ebac
-renderer=ghcr.io/truenas/apps_validation:slim@sha256:7e572762185554700b1357250ff2dca995695ac556cc9a82ffbedeb976223c2626
+renderer=ghcr.io/truenas/apps_validation:slim@sha256:7e572762185554700b1357250ff2dca995695ac556cc9a82ffbedeb976223c26
 workspace=$(mktemp -d)
 project=cat-truenas-catalog-qualification
 app=ix-dev/community/convert-a-tron
