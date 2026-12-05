@@ -246,6 +246,9 @@ def main(mode: str) -> None:
                 suite(lifetime)
                 from app.retained_adapters import exercise
                 exercise(DATA, lifetime)
+            elif mode == 'matrix':
+                from app.retained_matrix import exercise_matrix
+                exercise_matrix(DATA, lifetime)
             elif mode in ("launcher", "api", "hold", "exec"):
                 ITEM.write_bytes(b"canonical")
                 prior = launch(lifetime, DATA / "previous", "result").wait() if mode == "launcher" else None

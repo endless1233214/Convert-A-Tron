@@ -1,5 +1,7 @@
 # Conversion API
 
+The optional dedicated HTTPS queue adds owner-scoped intake, background identification, one-edge scheduling, retry and retained downloads. The legacy endpoints below remain available in the default converter. [Queue API](004b-3-background-execution.md#owner-api)
+
 Use a trusted private instance. File content is identified in a bounded worker; filename and MIME are hints. Keep tokens out of URLs, logs and persistent browser storage.
 
 1. Send multipart `file` to `POST /api/identify`. Its JSON reports `status`, canonical `format`, `characteristics`, optional mismatch `warning`, and compatible `options` with edge IDs, output IDs and fidelity. If no output is available, no job is retained. A recognized file with options returns `upload_token`, `expires_in` and a distinct HTTP-only, same-site owner cookie for that lease. Use a cookie jar for an API client, including simultaneous first uploads.

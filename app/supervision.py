@@ -51,6 +51,7 @@ class Outcome(IntEnum):
     FAILURE = 65
     CANCELLED = 66
     TIMEOUT = 67
+    STORAGE = 73
     UNCERTAIN = 70
 
 
@@ -95,7 +96,8 @@ class Attempt:
 
     @serialized
     def start(self, lifetime: Lifetime, entry: str, timeout: float,
-              *, workspace_limit: tuple[int, int] | None = None, arguments: tuple[str, ...] = ()) -> RunningAttempt:
+              *, workspace_limit: tuple[int, int] | None = None, arguments: tuple[str, ...] = (),
+              output_limit_mb: int | None = None) -> RunningAttempt:
         """Start trusted application code under an open, dirty execution lifetime."""
         require_container_foreground()
         lifetime.require_active()
@@ -110,6 +112,10 @@ class Attempt:
         if not math.isfinite(timeout) or not 0 < timeout <= config.CONVERSION_TIMEOUT_SECONDS:
             raise ValueError("Invalid attempt deadline")
         env = {key: os.environ[key] for key in WORKER_ENV if key in os.environ}
+        if output_limit_mb is not None:
+            if not 0 < output_limit_mb <= config.MAX_OUTPUT_MB:
+                raise ValueError('Invalid output limit')
+            env['MAX_OUTPUT_MB'] = str(output_limit_mb)
         env.update(HOME=str(self.path), TMPDIR=str(self.path), XDG_CONFIG_HOME=str(self.path / ".config"),
                    XDG_CACHE_HOME=str(self.path / ".cache"), XDG_RUNTIME_DIR=str(self.path),
                    SAL_USE_VCLPLUGIN="svp")
@@ -266,7 +272,7 @@ def _work(parent: int, ready: int, attempt: Attempt, entry: str, args: tuple[str
         module, function = entry.rsplit(":", 1)
         operation = getattr(importlib.import_module(module), function)
         result = operation(attempt.path, attempt.retained_input, *args)
-        os._exit(0 if result == 0 else 65)
+        os._exit(result if result in (0, 73) else 65)
     except BaseException:
         os._exit(65)
 
@@ -335,8 +341,11 @@ def _launch(parent: int, attempt: Attempt, entry: str, timeout: float, limit: in
                 break
             exited = os.waitid(os.P_PID, leader, os.WEXITED | os.WNOHANG | os.WNOWAIT)
             if exited is not None:
-                outcome = (Outcome.SUCCESS if exited.si_code == os.CLD_EXITED and exited.si_status == 0
-                           else Outcome.FAILURE)
+                outcome = Outcome.FAILURE
+                if exited.si_code == os.CLD_EXITED and exited.si_status in (0, 73):
+                    outcome = Outcome(exited.si_status)
+                elif exited.si_code == os.CLD_KILLED and exited.si_status in (signal.SIGXCPU, signal.SIGXFSZ):
+                    outcome = Outcome.TIMEOUT if exited.si_status == signal.SIGXCPU else Outcome.STORAGE
                 break
     finally:
         # WNOWAIT pins the numeric group ID until the last group signal. Reaping

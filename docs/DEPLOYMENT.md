@@ -2,6 +2,10 @@
 
 No production or appliance management credentials are needed for Linux CI. The application image never receives a Docker socket, host management endpoint, privilege escalation or unrelated storage. Runtime requires Linux Landlock ABI 3 or better, enabled and allowed by the daemon/kernel's security profile. A successful health page alone does not prove the conversion sandbox works; run a benign conversion. Do not bypass the sandbox to make older hosts work.
 
+## Opt-in queue qualification
+
+The queue requires its dedicated HTTPS transport, separate capped filesystems, a private PID namespace and operator-mediated dirty recovery. Existing deployment samples continue to describe the default converter. Review the disposable ext4, tmpfs and reverse-proxy qualification before preparing any queue deployment profile. [Queue deployment constraints](004b-3-background-execution.md)
+
 ## Scratch options
 
 - For bounded tmpfs use the catalog staging definition or a private Compose file with `SCRATCH_MODE=tmpfs`, a 0700 sized `/data` mount owned by 568:568, and separately sized upload spool. Budget the retained bytes and concurrent workspace within mount and container memory limits. No host data mount is needed.

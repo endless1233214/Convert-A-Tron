@@ -1,0 +1,168 @@
+"""Disposable TLS termination test for the queue's actual Uvicorn entry point."""
+from __future__ import annotations
+
+import base64
+import http.client
+import json
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/mWQAAAAASUVORK5CYII=')
+
+
+def docker(*args):
+    return subprocess.check_output(['docker', *args], text=True, timeout=40).strip()
+
+
+class Proxy(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    upstream = 0
+    host = ''
+
+    def relay(self):
+        length = int(self.headers.get('Content-Length', '0'))
+        assert 0 <= length <= 2 * 1024 * 1024
+        data = self.rfile.read(length) if length else None
+        headers = {key: value for key,value in self.headers.items()
+                   if not key.lower().startswith('x-forwarded-') and key.lower() not in ('host','connection','forwarded')}
+        conn = http.client.HTTPConnection('127.0.0.1', self.upstream, timeout=10)
+        try:
+            conn.request(self.command, self.path, body=data, headers=headers | {
+                'Host': self.host, 'X-Forwarded-Host': self.host, 'X-Forwarded-Proto': 'https',
+            })
+            try:
+                response = conn.getresponse()
+            except (OSError,http.client.HTTPException):
+                self.send_response(502)
+                self.send_header('Content-Length','0')
+                self.end_headers()
+                return
+            self.send_response(response.status)
+            for key,value in response.getheaders():
+                if key.lower() not in ('connection','transfer-encoding','server','date'):
+                    self.send_header(key,value)
+            if response.getheader('Content-Length') is None:
+                self.send_header('Content-Length','0')
+            self.end_headers()
+            while block := response.read(65536):
+                self.wfile.write(block)
+        finally:
+            conn.close()
+
+    do_GET = do_POST = do_DELETE = relay
+
+    def log_message(self, *_args):
+        pass
+
+
+def exercise(image: str, mount_source=False):
+    temp = tempfile.TemporaryDirectory(prefix='cat-queue-https-')
+    root = Path(temp.name)
+    token = f'cat-queue-https-{uuid.uuid4().hex[:12]}'
+    key, cert = root / 'key.pem', root / 'cert.pem'
+    subprocess.run(['openssl','req','-x509','-nodes','-newkey','rsa:2048','-days','1',
+                    '-subj','/CN=queue.example.test','-addext','subjectAltName=IP:127.0.0.1,DNS:queue.example.test',
+                    '-keyout',str(key),'-out',str(cert)], check=True, capture_output=True, timeout=20)
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Proxy)
+    proxy_host = f'queue.example.test:{server.server_port}'
+    origin = f'https://{proxy_host}'
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert,key)
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    thread = None
+    try:
+        docker('network','create',token)
+        gateway = docker('network','inspect','--format={{(index .IPAM.Config 0).Gateway}}',token)
+        command = ['run','--detach','--name',token,'--pull=never','--network',token,
+                   '--publish','127.0.0.1::8080','--read-only','--cap-drop=ALL','--pids-limit=64',
+                   '--security-opt=no-new-privileges','--memory=768m']
+        for role,size in (('CONTROL',96),('DATA',96),('WORKSPACE',16)):
+            path = '/queue-' + role.lower()
+            command += ['--tmpfs',f'{path}:size={size}m,nr_inodes=384,uid=568,gid=568,mode=0700',
+                        '--env',f'QUEUE_{role}_DIR={path}','--env',f'QUEUE_{role}_LIMIT_MB={size}']
+        command += ['--env','QUEUE_WORKSPACE_INODES=512','--env','QUEUE_MODE=tmpfs','--env','QUEUE_INITIALIZE=1',
+                    '--env',f'QUEUE_ORIGIN={origin}','--env',f'QUEUE_TRUSTED_PROXIES={gateway}',
+                    '--env','QUEUE_LISTEN_HOST=0.0.0.0','--env','MAX_REQUEST_MB=2','--env','MAX_UPLOAD_MB=1']
+        if mount_source:
+            command += ['--mount',f'type=bind,src={ROOT / "app"},dst=/app/app,readonly']
+        docker(*command,image,'python','-m','app.queue_entry')
+        Proxy.upstream = int(docker('port',token,'8080/tcp').rsplit(':',1)[1])
+        Proxy.host = proxy_host
+        thread = threading.Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        client_tls = ssl.create_default_context(cafile=str(cert))
+        mutating = {'Origin': origin, 'X-Queue-Request':'1'}
+        def call(method,path,headers=None,body=None):
+            conn = http.client.HTTPSConnection('127.0.0.1',server.server_port,context=client_tls,timeout=10)
+            try:
+                conn.request(method,path,body=body,headers={'Host':proxy_host} | (headers or {}))
+                response = conn.getresponse()
+                return response.status,dict(response.getheaders()),response.read()
+            finally:
+                conn.close()
+
+        for _ in range(80):
+            try:
+                code,_,_ = call('GET','/health')
+                if code == 200:
+                    break
+            except (OSError,http.client.HTTPException):
+                pass
+            time.sleep(0.15)
+        else:
+            raise RuntimeError('Queue HTTPS fixture did not become healthy')
+        code,headers,data = call('POST','/api/queue/sessions',mutating)
+        assert code == 201,(code,data)
+        owner = json.loads(data)['owner']
+        cookie = headers['set-cookie'].split(';',1)[0]
+        assert 'Secure' in headers['set-cookie']
+        base = f'/api/queue/owners/{owner}'
+        payload = (b'--test\r\nContent-Disposition: form-data; name="files"; filename="photo.png"\r\n\r\n'
+                   + PNG + b'\r\n--test--\r\n')
+        auth = {'Cookie':cookie}
+        code,_,data = call('POST',base+'/batches',mutating | auth | {'Content-Type':'multipart/form-data; boundary=test',
+                           'Idempotency-Key':uuid.uuid4().hex,'X-File-Count':'1'},payload)
+        assert code == 202,data
+        batch_path = base+'/batches/'+json.loads(data)['batch']
+        def wait_state(target,state):
+            for _ in range(120):
+                code,_,data = call('GET',target,auth)
+                assert code==200,data
+                dto = json.loads(data)
+                if 'jobs' in dto:
+                    dto = dto['jobs'][0]
+                if dto['state']==state:
+                    return dto
+                assert dto['state'] not in ('failed','cancelled'),dto
+                time.sleep(0.04)
+            raise RuntimeError(f'Queue did not reach {state}')
+        job = base+'/jobs/'+wait_state(batch_path,'ready')['id']
+        assert call('POST',job+'/schedule',mutating | auth | {'X-Conversion-Edge':'png.to.jpg'})[0] == 202
+        wait_state(job,'completed')
+        code,headers,data = call('GET',job+'/result',auth)
+        assert code==200 and data.startswith(b'\xff\xd8\xff') and headers['cache-control']=='no-store'
+        assert call('GET',job+'/result')[0] == 404
+        print('PASS real HTTPS reverse proxy, cookie ownership and retained attachment stream')
+    except BaseException:
+        print(docker('logs',token),file=sys.stderr)
+        raise
+    finally:
+        if thread is not None:
+            server.shutdown()
+            thread.join(timeout=2)
+        server.server_close()
+        subprocess.run(['docker','rm','-f',token],capture_output=True,timeout=30)
+        subprocess.run(['docker','network','rm',token],capture_output=True,timeout=30)
+        temp.cleanup()
+
+
+if __name__=='__main__':
+    exercise(sys.argv[1],sys.argv[2:]==['--mount-current-source'])

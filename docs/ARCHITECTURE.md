@@ -18,6 +18,10 @@ The container runs as UID/GID 568 with a read-only root, no Linux capabilities, 
 
 The shared kernel, UID and namespace still matter. Landlock does not hide every filesystem metadata operation or mediate all IPC on older ABIs; public runtime roots must not contain credentials or added mounts. The HTTP service marks itself non-dumpable in the production Linux image, keeps credentials out of the worker environment, and passes only the authorized job lock plus redirected standard streams. Parent-death signalling covers the actual worker; an unprivileged init reaps orphaned descendants. Rely on whole-container supervision to terminate descendants that survive a hard service crash. The service rejects unsafe worker-result file types, links, owners, lengths, unexpected metadata fields and wrong output signatures, then streams a pinned file descriptor. It is not a content-safety certification for downloaded bytes. Keep the Docker socket, credentials and unrelated host paths outside this container. [Linux Landlock reference](https://docs.kernel.org/userspace-api/landlock.html)
 
+## Opt-in background execution
+
+The 004B queue uses a separate HTTPS instance and one hard-capped workspace. A serialized SQLite actor claims work before launch, while a runner performs input verification, waiting, hashing and file copying outside the async request loop. It alternates identification and conversion when both stages are eligible, and rotates among owners with FIFO ordering within each stage. The foreground launcher and private container lifetime fence protect cleanup and recovery. [Execution and recovery](004b-3-background-execution.md)
+
 ## Design for later milestones
 
 - **Adapter growth.** Add engines through the graph and isolate them individually before widening input support. See the [capability registry](CAPABILITIES.md) for the current boundaries.

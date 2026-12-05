@@ -30,7 +30,7 @@ provision() {
             disk)
                 directory="$stage/$group-$name"
                 mkdir "$directory"
-                fallocate -l "${size}M" "$directory.ext4"
+                truncate -s "${size}M" "$directory.ext4"
                 mkfs.ext4 -q -F -m 0 -N 384 "$directory.ext4"
                 sudo mount -o loop,nosuid,nodev,noexec "$directory.ext4" "$directory"
                 mounted+=("$directory")
@@ -47,8 +47,9 @@ source_flags=()
 if [[ $source_mode == current ]]; then
     source_flags+=(--mount "type=bind,src=$repo/app,dst=/app/app,readonly")
 fi
+container_flags=(--rm)
 run() {
-    docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges=true \
+    docker run "${container_flags[@]}" --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges=true \
         --memory 768m --pids-limit 64 --tmpfs /tmp:size=16m,mode=1777 \
         --env "QUEUE_MODE=$mode" --env QUEUE_INITIALIZE=1 --env QUEUE_ORIGIN=https://queue.example.test:9443 \
         --env QUEUE_CONTROL_DIR=/queue-control --env QUEUE_DATA_DIR=/queue-data --env QUEUE_WORKSPACE_DIR=/queue-workspace \
@@ -61,4 +62,31 @@ provision primary
 run
 provision bootstrap
 run init-failure
+provision background
+run background
+if [[ $mode == disk ]]; then
+    for point in probe:execution_claimed probe:attempt_committed conversion_scheduled attempt_before_launch \
+                 attempt_launched attempt_reaped output_validated output_copied output_file_synced output_directory_synced \
+                 publication_before_commit publication_committed cancellation_committed download_pin_acquired download_pin_released; do
+        provision "case-${point//:/-}"
+        if [[ $point == attempt_launched ]]; then
+            container_flags=(--detach)
+            fault_container=$(run execution-crash "$point" external)
+            container_flags=(--rm)
+            for ((check=0; check<80; check++)); do
+                if docker logs "$fault_container" 2>&1 | grep -q 'CRASH READY'; then break; fi
+                sleep 0.1
+            done
+            docker logs "$fault_container" 2>&1 | grep -q 'CRASH READY'
+            docker kill "$fault_container" >/dev/null
+            test "$(docker wait "$fault_container")" = 137
+            docker rm "$fault_container" >/dev/null
+        elif run execution-crash "$point"; then
+            exit 1
+        else
+            test "$?" -eq 137
+        fi
+        run execution-recover "$point"
+    done
+fi
 printf 'PASS queue qualification on %s mounts\n' "$mode"

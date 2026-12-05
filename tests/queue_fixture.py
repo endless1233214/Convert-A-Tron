@@ -10,15 +10,19 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
+import time
+import signal
 import uuid
 from dataclasses import replace
 from pathlib import Path
 
 from app.main import app
 from app.queue_api import QueueOrigin, configure_transport, open_parts, seal_parts
-from app.queue_storage import DB_PAGES, QueueMounts, sync_directory, sync_json
+from app.queue_storage import DB_PAGES, MIB, QueueMounts, sync_directory, sync_json
+from app.queue_runner import QueueRunner
 from app.queue_publication import copy_candidate
-from app.queue_store import QueueError, QueueStore, proof_digest
+from app.queue_store import SCHEMA_VERSION, QueueError, QueueStore, proof_digest
 from app.supervision import Attempt, Outcome, require_container_foreground
 
 ORIGIN = "https://queue.example.test:9443"
@@ -87,9 +91,10 @@ def child(*args, expected=93):
     return invocation.stdout
 
 
-async def request(method, path, headers=None, body=b"", *, peer="10.0.0.2", scheme="https", chunks=None):
+async def request(method, path, headers=None, body=b"", *, peer="10.0.0.2", scheme="https", chunks=None,
+                  raw=False, observe=None):
     given = [("host", "queue.example.test:9443"), *(headers or {}).items()]
-    request_scope = {"type": "http", "app": app, "http_version": "1.1", "scheme": scheme, "method": method,
+    request_scope = {"type": "http", "app": app, "asgi": {"version":"3.0","spec_version":"2.4"}, "http_version": "1.1", "scheme": scheme, "method": method,
                      "path": path, "raw_path": path.encode(), "root_path": "", "query_string": b"",
                      "client": (peer, 57000), "server": ("queue.example.test", 9443),
                      "headers": [(k.encode(), v.encode()) for k, v in given]}
@@ -106,12 +111,14 @@ async def request(method, path, headers=None, body=b"", *, peer="10.0.0.2", sche
         return {"type": "http.request", "body": body, "more_body": False}
 
     async def send(message):
+        if observe is not None:
+            await observe(message)
         outgoing.append(message)
 
     await app(request_scope, receive, send)
     start, *rest = outgoing
     content = b"".join(item.get("body", b"") for item in rest)
-    return start["status"], dict(start["headers"]), json.loads(content) if content else {}
+    return start["status"], dict(start["headers"]), content if raw else json.loads(content) if content else {}
 
 
 def multipart(contents):
@@ -122,6 +129,8 @@ def multipart(contents):
 async def api_suite():
     configure_transport()
     async with app.router.lifespan_context(app):
+        # Keep the 004B-2 intake fixture independent of dispatch.
+        app.state.queue_runner.stopping = True
         async def enroll():
             status, headers, dto = await request("POST", PREFIX + "/sessions", MUTATE)
             assert status == 201, dto
@@ -192,6 +201,341 @@ async def api_suite():
         print("PASS queue HTTPS origin, cookie isolation, concurrent owners, intake replay, cancellation and commit-time revocation")
 
 
+async def background_suite():
+    from PIL import Image
+
+    configure_transport()
+    async with app.router.lifespan_context(app):
+        store = app.state.queue
+        _, headers, created = await request('POST', PREFIX + '/sessions', MUTATE)
+        owner = created['owner']
+        auth = {'cookie': headers[b'set-cookie'].decode().partition(';')[0]}
+        _, headers, other = await request('POST', PREFIX + '/sessions', MUTATE)
+        foreign = {'cookie': headers[b'set-cookie'].decode().partition(';')[0]}
+        mutation = auth | MUTATE
+        image = io.BytesIO()
+        Image.new('RGB', (48,24), 'green').save(image, format='PNG')
+        body = multipart(image.getvalue())
+
+        async def upload():
+            headers = dict(mutation, **{'content-type':'multipart/form-data; boundary=sample',
+                        'content-length':str(len(body)), 'x-file-count':'1', 'idempotency-key':key()})
+            status, _, receipt = await request('POST', scope(owner), headers, body)
+            assert status == 202, receipt
+            batch = f"{scope(owner)}/{receipt['batch']}"
+            job = (await request('GET', batch, auth))[2]['jobs'][0]['id']
+            return f'{PREFIX}/owners/{owner}/jobs/{job}', job
+
+        async def state(path, desired):
+            async with asyncio.timeout(10):
+                while True:
+                    response = (await request('GET', path, auth))[2]
+                    if response.get('state') == desired:
+                        return response
+                    if response.get('state') in {'failed','cancelled','expired'}:
+                        raise AssertionError(response)
+                    await asyncio.sleep(0.04)
+
+        async def result_path(job):
+            item = await store.call(lambda: store.db.execute("SELECT object_key FROM storage_entries WHERE job=? AND kind='result'", (job,)).fetchone()[0])
+            return DATA.data / 'results' / item
+
+        schedule = mutation | {'x-conversion-edge':'png.to.jpg'}
+        path, job = await upload()
+        ready = await state(path, 'ready')
+        assert ready['identification']['format'] == 'png'
+        assert 'png.to.jpg' in {item['id'] for item in ready['identification']['options']}
+        assert (await request('GET', path, foreign))[0] == 404
+        assert (await request('GET', f'{PREFIX}/owners/{owner}/batches', auth))[2]['batches']
+        assert (await request('POST', path+'/schedule', mutation | {'x-conversion-edge':'png.to.mp3'}))[0] == 422
+        assert (await request('POST', path+'/schedule', schedule))[0] == 202
+        await state(path, 'completed')
+        route = path + '/result'
+        code, headers, image_result = await request('GET', route, auth, raw=True)
+        assert code == 200 and image_result.startswith(b'\xff\xd8\xff')
+        assert headers[b'cache-control'] == b'no-store' and b'attachment' in headers[b'content-disposition']
+        assert (await request('GET', route, auth | {'range':'bytes=0-5'}))[0] == 416
+        retained = await result_path(job)
+        retained.chmod(0o600)
+        retained.write_bytes(image_result[:-1] + bytes([image_result[-1] ^ 1]))
+        assert (await request('GET', route, auth))[0] == 409
+        retained.write_bytes(image_result)
+        displaced = retained.with_suffix('.held')
+        retained.rename(displaced)
+        assert (await request('GET', route, auth))[0] == 409
+        retained.symlink_to(displaced)
+        assert (await request('GET', route, auth))[0] == 409
+        retained.unlink()
+        displaced.rename(retained)
+        retained.chmod(0o400)
+
+        opened, proceed = asyncio.Event(), asyncio.Event()
+        async def hold_send(message):
+            if message['type'] == 'http.response.body' and message.get('body'):
+                opened.set()
+                await proceed.wait()
+        download = asyncio.create_task(request('GET', route, auth, raw=True, observe=hold_send))
+        await asyncio.wait_for(opened.wait(), 4)
+        assert (await request('DELETE', route, mutation))[0] == 204
+        assert retained.exists() and (await request('GET', route, auth))[0] == 404
+        proceed.set()
+        assert (await download)[2] == image_result
+        assert not retained.exists()
+
+        path, job = await upload()
+        await state(path, 'ready')
+        reached, allow = threading.Event(), threading.Event()
+        def pause(point):
+            if point == 'output_copied':
+                reached.set()
+                assert allow.wait(5)
+        store.fault = pause
+        assert (await request('POST', path+'/schedule', schedule))[0] == 202
+        assert await asyncio.to_thread(reached.wait, 5)
+        assert (await request('POST', path+'/cancel', mutation))[0] == 204
+        allow.set()
+        await state(path, 'cancelled')
+        assert (await request('GET', path+'/result', auth))[0] == 404
+        store.fault = lambda _: None
+
+        path, job = await upload()
+        await state(path, 'ready')
+        assert (await request('POST', path+'/schedule', schedule))[0] == 202
+        await state(path, 'completed')
+        async def broken(message):
+            if message['type'] == 'http.response.body':
+                raise OSError('synthetic disconnect')
+        assert (await request('GET', path+'/result', auth, raw=True, observe=broken))[0] == 200
+        assert await store.call(lambda: not store.pins)
+        opened.clear()
+        proceed.clear()
+        stream = asyncio.create_task(request('GET', path+'/result', auth, raw=True, observe=hold_send))
+        await asyncio.wait_for(opened.wait(), 4)
+        assert (await request('DELETE', f'{PREFIX}/owners/{owner}', mutation))[0] == 204
+        assert (await asyncio.wait_for(stream, 3))[2] == b''
+        assert await store.call(lambda: not store.pins)
+        print('PASS background identification, scheduling, retained integrity, native stream, cancellation and revocation races')
+
+
+def crash_pixels(store, owner, proof):
+    from PIL import Image
+    fixture = io.BytesIO()
+    Image.new('RGB', (64,32), 'green').save(fixture, format='PNG')
+    receipt = store.reserve(owner, proof, scope(owner), key(), 1, 8192)
+    parts = open_parts(store, receipt['id'], 1)
+    parts[0].write(fixture.getvalue())
+    batch = store.accept(owner, proof, receipt['id'], seal_parts(store, receipt['id'], parts, ['probe.png']))
+    return store.batch(owner, proof, batch)['jobs'][0]['id']
+
+
+async def execution_crash(phase, external=False):
+    configure_transport()
+    async with app.router.lifespan_context(app):
+        app.state.queue_runner.stopping = True
+        store = app.state.queue
+        owner, proof = await store.call(credentials, store)
+        job = await store.call(crash_pixels, store, owner, proof)
+        descriptor = {'owner':owner, 'proof':proof.hex(), 'job':job}
+        sync_json(Path('/queue-other/case.json'), descriptor)
+        probe = phase.startswith('probe:')
+        checkpoint = phase.partition(':')[2] if probe else phase
+        armed = threading.Event()
+        gate = threading.Event()
+        writing = threading.Event()
+        if probe:
+            armed.set()
+
+        def inject(point):
+            if phase == 'cancellation_committed' and point == 'output_copied':
+                writing.set()
+                gate.wait(6)
+            if armed.is_set() and point == checkpoint:
+                print(f'CRASH READY {phase}', flush=True)
+                if external:
+                    time.sleep(20)
+                    raise AssertionError('External container kill did not occur')
+                os.kill(os.getpid(), signal.SIGKILL)
+
+        store.fault = inject
+        runner = QueueRunner(store)
+        task = asyncio.create_task(runner.run())
+        try:
+            if not probe:
+                while (await store.call(store.job,owner,proof,job))['state'] != 'ready':
+                    await asyncio.sleep(0.02)
+                armed.set()
+                await store.call(store.schedule, owner, proof, job, 'png.to.jpg')
+                runner.notify()
+                if phase == 'cancellation_committed':
+                    assert await asyncio.to_thread(writing.wait, 5)
+                    await store.call(store.cancel, owner, proof, job)
+                if phase.startswith('download_pin'):
+                    while (await store.call(store.job,owner,proof,job))['state'] != 'completed':
+                        await asyncio.sleep(0.02)
+                    pin = await store.call(store.acquire_pin, owner, proof, job)
+                    await store.call(store.release_pin, pin['token'])
+            await asyncio.wait_for(asyncio.shield(task), 8)
+            raise AssertionError('Execution fault not reached')
+        finally:
+            gate.set()
+            runner.stopping = True
+            runner.notify()
+            await task
+
+
+def execution_recover(phase):
+    descriptor = json.loads(Path('/queue-other/case.json').read_bytes())
+    owner, proof, job = descriptor['owner'], bytes.fromhex(descriptor['proof']), descriptor['job']
+    require_refused()
+    approve()
+    store = QueueStore(DATA)
+    store.open(recovery=True)
+    state = store.job(owner, proof, job)['state']
+    if phase.startswith('probe:'):
+        expected = 'ready' if phase.endswith('attempt_committed') else 'uploaded'
+    elif phase == 'conversion_scheduled':
+        expected = 'queued'
+    elif phase in ('publication_committed','download_pin_acquired','download_pin_released'):
+        expected = 'completed'
+    elif phase == 'cancellation_committed':
+        expected = 'cancelled'
+    else:
+        expected = 'interrupted'
+    assert state == expected, (phase,state,expected)
+    assert not store.db.execute("SELECT 1 FROM storage_entries WHERE kind IN ('workspace','publication')").fetchone()
+    assert not store.pins
+    assert bool(list((DATA.data / 'results').iterdir())) == (state == 'completed')
+    if state == 'interrupted':
+        old = store.db.execute("SELECT generation FROM attempts WHERE job=? AND kind='convert'", (job,)).fetchone()[0]
+        assert store.schedule(owner, proof, job, '', True)['retry_used'] == 1
+        try:
+            store.schedule(owner, proof, job, '', True)
+        except QueueError as exc:
+            assert exc.status == 409
+        else:
+            raise AssertionError('Replay accepted a second conversion retry')
+        claim = store.claim()
+        assert claim['generation'] != old and store.claim() is None
+        try:
+            store.settle(job, old, failure='stale')
+        except QueueError as exc:
+            assert exc.status == 409
+        else:
+            raise AssertionError('Stale attempt changed a new claim')
+        store.settle(job, claim['generation'], failure='test')
+    store.close()
+    second = QueueStore(DATA)
+    second.open()
+    assert not second.db.execute('SELECT 1 FROM attempts WHERE ended IS NULL').fetchone()
+    second.close()
+    print(f'PASS container recovery {phase} -> {state}')
+
+
+def scheduler_fairness():
+    store = QueueStore(DATA)
+    store.open()
+    owner_a, proof_a = credentials(store)
+    owner_b, proof_b = credentials(store)
+    first = crash_pixels(store,owner_a,proof_a)
+    second = crash_pixels(store,owner_a,proof_a)
+    other = crash_pixels(store,owner_b,proof_b)
+    detected = {'status':'identified','format':'png','characteristics':{'width':64,'height':32}}
+    claim = store.claim()
+    assert claim['id'] == first and claim['kind'] == 'probe' and store.claim() is None
+    store.settle(first, claim['generation'], detected=detected)
+    assert store.schedule(owner_a,proof_a,first,'png.to.jpg')['state'] == 'queued'
+    data_pressure = DATA.data / 'pressure'
+    with data_pressure.open('xb') as stream:
+        reserve = os.statvfs(DATA.data)
+        os.posix_fallocate(stream.fileno(),0,reserve.f_bavail * reserve.f_frsize - MIB)
+    try:
+        claim = store.claim()
+        assert claim['id'] == other and claim['kind'] == 'probe'
+        store.settle(other, claim['generation'], detected=detected)
+    finally:
+        data_pressure.unlink()
+        sync_directory(DATA.data)
+    claim = store.claim()
+    assert claim['id'] == first and claim['kind'] == 'convert'
+    store.settle(first,claim['generation'],failure='test')
+    claim = store.claim()
+    assert claim['id'] == second and claim['kind'] == 'probe'
+    store.settle(second,claim['generation'],failure='test')
+    store.close()
+    print('PASS owner round-robin, FIFO, stage alternation, single workspace and blocked reservation recovery')
+
+
+def journal_pressure():
+    store = QueueStore(DATA)
+    store.open()
+    with store.transaction():
+        store.db.execute('CREATE TABLE journal_fixture(id INTEGER PRIMARY KEY,value BLOB)')
+        store.db.executemany('INSERT INTO journal_fixture VALUES(?,zeroblob(12000))', [(i,) for i in range(32)])
+    pressure = DATA.control / 'pressure'
+    try:
+        with pressure.open('xb') as stream:
+            volume = os.statvfs(DATA.control)
+            os.posix_fallocate(stream.fileno(),0,volume.f_bavail * volume.f_frsize - 16384)
+        try:
+            credentials(store)
+        except QueueError as exc:
+            assert exc.status == 507
+        else:
+            raise AssertionError('Control exhaustion did not block admission')
+        try:
+            with store.transaction():
+                store.db.execute('UPDATE journal_fixture SET value=randomblob(12000)')
+        except sqlite3.Error as exc:
+            assert exc.sqlite_errorcode & 255 in (sqlite3.SQLITE_FULL,sqlite3.SQLITE_IOERR)
+        else:
+            raise AssertionError('Physical journal exhaustion did not prevent commit')
+    finally:
+        pressure.unlink(missing_ok=True)
+        sync_directory(DATA.control)
+    store.close()
+    store = QueueStore(DATA)
+    store.open()
+    assert store.db.execute('SELECT count(*) FROM journal_fixture WHERE value=zeroblob(12000)').fetchone()[0] == 32
+    store.close()
+    print('PASS physical rollback-journal exhaustion, admission backpressure and recovery')
+
+
+def clock_safety():
+    start = time.time()
+    wall, ticks = [start], [0.0]
+    store = QueueStore(DATA, clock=lambda: wall[0], monotonic=lambda: ticks[0])
+    store.open()
+    owner, proof = credentials(store)
+    earlier = store.now()
+    wall[0] -= 2
+    assert store.now() >= earlier
+    wall[0] -= 6
+    try:
+        store.authorize(owner, proof)
+    except QueueError as exc:
+        assert exc.status == 503
+    else:
+        raise AssertionError('Material live clock rollback authorized an owner')
+    expires = store.db.execute('SELECT expires FROM owners WHERE id=?', (owner,)).fetchone()[0]
+    wall[0] = expires + 30
+    store.sweep()
+    try:
+        store.authorize(owner, proof)
+    except QueueError as exc:
+        assert exc.status == 404
+    else:
+        raise AssertionError(('Clock forward jump did not expire owner',store.now(),expires,wall[0]))
+    store.close()
+    backwards = QueueStore(DATA, clock=lambda: start, monotonic=lambda: 0)
+    try:
+        backwards.open()
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError('Material restart clock rollback admitted the store')
+    print('PASS monotonic deadline floor, live and restart rollback and forward expiry')
+
+
 def crash_matrix():
     points = ("reservation_committed", "intake_opened", "partial_upload", "inputs_synced", "inputs_renamed",
               "input_directories_synced", "accept_before_commit", "accept_committed",
@@ -234,16 +578,16 @@ def publication_and_pressure():
         # Seed a trusted claim solely for the storage/publication qualification.
         for state in ("identifying", "ready", "queued", "running"):
             store.db.execute("UPDATE jobs SET state=? WHERE id=?", (state, job))
-        store.db.execute("INSERT INTO attempts VALUES(?,1,?,?,'convert',?,NULL)",
+        store.db.execute("INSERT INTO attempts(job,number,generation,epoch,kind,lease_until,ended) VALUES(?,1,?,?,'convert',?,NULL)",
                          (job, generation, store.lifetime.epoch, store.now() + 30))
     workspace, output = store.reserve_execution_storage(job, generation, 1024 * 1024, 8192)
     attempt = Attempt.create(workspace, DATA.data / "objects" / op / "0", generation=generation)
     finished = attempt.start(store.lifetime, "app.retained_worker:run", 10,
                              arguments=("convert", "png", "jpg")).wait()
     assert finished.outcome is Outcome.SUCCESS
-    target, limit = store.publication_target(job, output)
+    target, limit = store.publication_target(job, output, generation)
     try:
-        store.publication_target(job, output)
+        store.publication_target(job, output, generation)
     except QueueError as exc:
         assert exc.status == 409
     else:
@@ -352,7 +696,7 @@ def invalid_stores():
         db.execute("PRAGMA user_version=99")
     require_refused()
     with sqlite3.connect(database) as db:
-        db.execute("PRAGMA user_version=1")
+        db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     approve()
     store = QueueStore(DATA)
     store.open(recovery=True)
@@ -408,6 +752,17 @@ if __name__ == "__main__":
     if len(sys.argv) > 1:
         if sys.argv[1] == "init-failure":
             init_failure()
+        elif sys.argv[1] == 'background':
+            require_container_foreground()
+            asyncio.run(background_suite())
+            scheduler_fairness()
+            journal_pressure()
+            clock_safety()
+        elif sys.argv[1] == 'execution-crash':
+            require_container_foreground()
+            asyncio.run(execution_crash(sys.argv[2], len(sys.argv) == 4))
+        elif sys.argv[1] == 'execution-recover':
+            execution_recover(sys.argv[2])
         else:
             crash(*sys.argv[2:])
     else:

@@ -1,4 +1,4 @@
-"""Opt-in owner sessions and durable intake. No worker is scheduled by these routes."""
+"""Opt-in queue API with owner-scoped intake, scheduling and downloads."""
 from __future__ import annotations
 
 import asyncio
@@ -18,6 +18,8 @@ from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse, Response
 
 from . import config
+from .queue_download import retained_download
+from .queue_runner import QueueRunner
 from .queue_storage import QueueMounts, assert_regular, private_file, sync_directory
 from .queue_store import PROOF, QueueError, QueueStore, proof_digest, sqlite_error
 from .recovery_fence import _identifier
@@ -254,6 +256,7 @@ async def intake(request: Request, owner: str):
         with anyio.CancelScope(shield=True):
             rows = await anyio.to_thread.run_sync(seal_parts, store, op, parts, names)
             batch = await store.call(store.accept, owner, proof, op, rows)
+        request.app.state.queue_runner.notify()
         return result({"id": op, "status": "accepted", "batch": batch, "replayed": False}, 202)
     except UploadLimit as exc:
         raise QueueError(413, exc.message) from None
@@ -287,10 +290,51 @@ async def batch_status(request: Request, owner: str, batch: str):
     return result(await store.call(store.batch, owner, proof_for(request, owner), batch))
 
 
+@router.get('/owners/{owner}/batches')
+async def list_batches(request: Request, owner: str):
+    store = request.app.state.queue
+    return result({'batches': await store.call(store.batches, owner, proof_for(request, owner))})
+
+
+@router.get('/owners/{owner}/jobs/{job}')
+async def job_status(request: Request, owner: str, job: str):
+    store = request.app.state.queue
+    return result(await store.call(store.job, owner, proof_for(request, owner), job))
+
+
+@router.post('/owners/{owner}/jobs/{job}/schedule')
+@router.post('/owners/{owner}/jobs/{job}/retry')
+async def schedule(request: Request, owner: str, job: str):
+    store = request.app.state.queue
+    retry = request.url.path.endswith('/retry')
+    edge = header(request, 'x-conversion-edge')
+    if (not retry and not re.fullmatch(r'[a-z0-9.-]{1,64}', edge)) or (retry and edge):
+        raise QueueError(400, 'Supply one conversion edge when scheduling')
+    dto = await store.call(store.schedule, owner, proof_for(request, owner), job, edge, retry)
+    request.app.state.queue_runner.notify()
+    return result(dto, 202)
+
+
+@router.get('/owners/{owner}/jobs/{job}/result')
+async def stream_result(request: Request, owner: str, job: str):
+    if request.headers.get('range') is not None:
+        raise QueueError(416, 'Retained downloads are full-body only')
+    return await retained_download(request.app.state.queue, owner, proof_for(request, owner), job)
+
+
+@router.delete('/owners/{owner}/jobs/{job}/result', status_code=204)
+async def delete_result(request: Request, owner: str, job: str):
+    store = request.app.state.queue
+    await store.call(store.delete_result, owner, proof_for(request, owner), job)
+    request.app.state.queue_runner.notify()
+    return Response(status_code=204, headers=HEADERS)
+
+
 @router.post("/owners/{owner}/jobs/{job}/cancel", status_code=204)
 async def cancel(request: Request, owner: str, job: str):
     store = request.app.state.queue
     await store.call(store.cancel, owner, proof_for(request, owner), job)
+    request.app.state.queue_runner.notify()
     return Response(status_code=204, headers=HEADERS)
 
 
@@ -298,6 +342,7 @@ async def cancel(request: Request, owner: str, job: str):
 async def revoke(request: Request, owner: str):
     store = request.app.state.queue
     await store.call(store.revoke, owner, proof_for(request, owner))
+    request.app.state.queue_runner.notify()
     response = Response(status_code=204, headers=HEADERS)
     response.delete_cookie(COOKIE_PREFIX + owner, secure=True, httponly=True, samesite="strict", path="/")
     return response
@@ -351,25 +396,16 @@ async def queue_lifespan(app):
         await store.call(store.open, os.getenv("QUEUE_INITIALIZE") == "1", os.getenv("QUEUE_RECOVER") == "1")
         app.state.queue_origin = origin
         app.state.queue = store
-        async with anyio.create_task_group() as tasks:
-            async def sweep():
-                while True:
-                    await anyio.sleep(30)
-                    with anyio.CancelScope(shield=True):
-                        try:
-                            await store.call(store.sweep, critical=True)
-                        except sqlite3.Error as exc:
-                            if getattr(exc, 'sqlite_errorcode', None) != sqlite3.SQLITE_FULL:
-                                store.lifetime.request_shutdown()
-                                raise
-                        except Exception:
-                            store.lifetime.request_shutdown()
-                            raise
-            tasks.start_soon(sweep)
-            try:
-                yield
-            finally:
-                tasks.cancel_scope.cancel()
+        runner = app.state.queue_runner = QueueRunner(store)
+        # Signal the runner before leaving lifespan. It waits for positive reaping.
+        task = asyncio.create_task(runner.run())
+        try:
+            yield
+        finally:
+            runner.stopping = True
+            runner.notify()
+            with anyio.CancelScope(shield=True):
+                await asyncio.shield(task)
     finally:
         app.state.queue = None
         with anyio.CancelScope(shield=True):
