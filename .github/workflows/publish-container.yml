@@ -159,12 +159,6 @@ jobs:
           bash scripts/test_disk_scratch.sh "convert-a-tron:qualified-$ARCH" smoke | tee evidence/disk-scratch.json
           sed 's/^/Disk scratch: /' evidence/disk-scratch.json >> evidence/regression.txt
 
-      - name: Requalify large media streaming after the FFmpeg change
-        if: matrix.arch == 'amd64' && github.head_ref == 'codex/milestone-005a-advanced-image-conversion'
-        run: |
-          set -euo pipefail
-          python -m scripts.qualify_queue "convert-a-tron:qualified-$ARCH" large | tee evidence/queue-large.json
-
       - name: Require complete, passing evidence
         run: python scripts/oci_release.py certify evidence candidate-layout "$(git rev-parse HEAD)" "$ARCH"
 
@@ -311,22 +305,21 @@ jobs:
     name: Queue ${{ matrix.scenario }} on Linux ${{ matrix.arch }}
     needs: qualify
     if: >-
-      (github.event_name == 'pull_request' && github.head_ref == 'codex/milestone-004b-5-final-qualification') ||
+      (github.event_name == 'pull_request' &&
+        (github.head_ref == 'codex/milestone-004b-5-final-qualification' ||
+         github.head_ref == 'codex/milestone-005a-advanced-image-conversion')) ||
       (github.event_name == 'workflow_dispatch' && (inputs.qualify_queue || inputs.publish))
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-            scenario: endurance
+        # 005A changes the media engine. Exercise the large transfer on its
+        # own runner and keep the existing endurance gates for final release.
+        scenario: ${{ github.head_ref == 'codex/milestone-005a-advanced-image-conversion' && fromJSON('["large"]') || fromJSON('["endurance","large"]') }}
+        arch: [amd64, arm64]
+        exclude:
           - arch: arm64
-            runner: ubuntu-24.04-arm
-            scenario: endurance
-          - arch: amd64
-            runner: ubuntu-24.04
             scenario: large
     env:
       ARCH: ${{ matrix.arch }}
