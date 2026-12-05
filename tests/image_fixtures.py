@@ -73,7 +73,7 @@ def sequence_sample(kind, **overrides):
     if kind == "png":
         settings.update(disposal=[0, 2, 0], blend=[0, 1, 1])
     if kind == "webp":
-        settings["lossless"] = True
+        settings.update(lossless=True, kmin=0, kmax=1)
     settings.update(overrides)
     return image_bytes(frames[0], kind.upper(), save_all=True, append_images=frames[1:], **settings)
 
@@ -101,6 +101,11 @@ def check_sequence_output(raw, source, kind, original):
                 assert actual.info["duration"] == expected.info["duration"]
                 # Alpha and visible pixels must match the already-composited canvas.
                 want, got = expected.convert("RGBA"), actual.convert("RGBA")
+                assert got.getpixel((0, 0))[3] == 0
+                if source in {"gif", "png"}:
+                    assert got.getpixel((6, 6)) == (255, 0, 0, 255)
+                if source == "gif" and index == 2:
+                    assert got.getpixel((30, 15))[3] == 0
                 for before, after in zip(want.get_flattened_data(), got.get_flattened_data()):
                     assert before[3] == after[3]
                     if before[3]:

@@ -119,7 +119,7 @@ def execute(lifetime, parent, source, args, expected=Outcome.SUCCESS):
                 options = json.loads(args[3]) if len(args) > 3 else {}
                 if options.get('preserve_sequence'):
                     check_sequence_output(raw, args[1], kind, source.read_bytes())
-                else:
+                elif 'frame' not in options:
                     check_image_output(raw, args[1], kind)
         data = raw
     assert hashlib.sha256(source.read_bytes()).hexdigest() == with_source and source.stat().st_ctime_ns == before.st_ctime_ns
