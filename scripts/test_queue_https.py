@@ -151,7 +151,7 @@ def persistent_tmpfs(image, token, stack, sizes):
 
 def exercise(image: str, mount_source=False, browser=None, *, workload=None,
              disk_mounts=None, sizes=(('CONTROL', 96), ('DATA', 96), ('WORKSPACE', 16)),
-             request_mb=2, upload_mb=1, extra_env=None):
+             request_mb=2, upload_mb=1, memory='768m', extra_env=None):
     temp = tempfile.TemporaryDirectory(prefix='cat-queue-https-')
     root = Path(temp.name)
     token = f'cat-queue-https-{uuid.uuid4().hex[:12]}'
@@ -173,7 +173,7 @@ def exercise(image: str, mount_source=False, browser=None, *, workload=None,
         gateway = docker('network','inspect','--format={{(index .IPAM.Config 0).Gateway}}',token)
         command = ['run','--detach','--name',token,'--pull=never','--network',token,
                    '--publish','127.0.0.1::8080','--read-only','--cap-drop=ALL','--pids-limit=64',
-                   '--security-opt=no-new-privileges','--memory=768m']
+                   '--security-opt=no-new-privileges',f'--memory={memory}']
         if disk_mounts:
             for role, path in disk_mounts.items():
                 command += ['--mount', f'type=bind,src={path},dst=/queue-{role.lower()}']
@@ -275,6 +275,8 @@ def exercise(image: str, mount_source=False, browser=None, *, workload=None,
         assert call('GET',job+'/result')[0] == 404
         print('PASS real HTTPS reverse proxy, cookie ownership and retained attachment stream')
     except BaseException:
+        with suppress(RuntimeError, subprocess.SubprocessError):
+            print(docker('inspect', '--format', '{{json .State}}', token), file=sys.stderr)
         with suppress(RuntimeError, subprocess.SubprocessError):
             print(docker('logs', token), file=sys.stderr)
         raise

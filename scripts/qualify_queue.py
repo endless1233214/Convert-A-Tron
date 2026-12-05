@@ -374,6 +374,7 @@ def main():
 
         exercise(args.image, workload=workload, disk_mounts=mounts, sizes=sizes,
                  request_mb=2200 if large else 24, upload_mb=2190 if large else 20,
+                 memory='3g' if large else '768m',
                  extra_env={'MAX_OUTPUT_MB': 2200 if large else 24, 'UPLOAD_TIMEOUT_SECONDS': 360,
                             'QUEUE_WORKSPACE_INODES': 4096 if large else 512,
                             'CONVERSION_TIMEOUT_SECONDS': 600 if large else 180})
