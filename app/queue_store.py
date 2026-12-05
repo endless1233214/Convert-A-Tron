@@ -89,6 +89,7 @@ CREATE INDEX jobs_owner ON jobs(owner,state);
 
 MIGRATION_2 = (
     "ALTER TABLE queue_meta ADD COLUMN stage TEXT NOT NULL DEFAULT 'probe'",
+    "ALTER TABLE queue_meta ADD COLUMN enqueue_seq INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE owners ADD COLUMN dispatched INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE jobs ADD COLUMN cancel_reason TEXT",
     "ALTER TABLE jobs ADD COLUMN detected TEXT",
@@ -96,13 +97,14 @@ MIGRATION_2 = (
     "ALTER TABLE jobs ADD COLUMN output TEXT",
     "ALTER TABLE jobs ADD COLUMN policy TEXT",
     "ALTER TABLE jobs ADD COLUMN queued_at INTEGER",
+    "ALTER TABLE jobs ADD COLUMN queue_order INTEGER",
     "ALTER TABLE jobs ADD COLUMN failure TEXT",
     "ALTER TABLE jobs ADD COLUMN retry_used INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE attempts ADD COLUMN edge TEXT",
     "ALTER TABLE storage_entries ADD COLUMN generation TEXT",
     "ALTER TABLE storage_entries ADD COLUMN epoch TEXT",
     "ALTER TABLE storage_entries ADD COLUMN edge TEXT",
-    "CREATE INDEX jobs_dispatch ON jobs(state,owner,queued_at)",
+    "CREATE INDEX jobs_dispatch ON jobs(state,owner,queue_order)",
 )
 
 
@@ -313,12 +315,15 @@ class QueueStore:
         for row in self.db.execute("SELECT * FROM storage_entries WHERE kind IN ('incoming','publication')"):
             if row['kind'] == 'incoming':
                 paths = (self.mounts.data / group / row['operation'] for group in ('incoming','objects'))
-                allocated = 0
+                seen = {}
                 for path in paths:
                     try:
-                        allocated += sum(item.stat(follow_symlinks=False).st_blocks * 512 for item in path.iterdir())
+                        for item in path.iterdir():
+                            info = item.stat(follow_symlinks=False)
+                            seen[info.st_dev, info.st_ino] = info.st_blocks * 512
                     except FileNotFoundError:
                         pass  # A concurrent intake may have renamed the group.
+                allocated = sum(seen.values())
             else:
                 base = self.mounts.data / 'results' / row['object_key']
                 allocated = 0
@@ -363,7 +368,7 @@ class QueueStore:
             headroom = charge(self.result_limit)
             outstanding = self.unwritten_data()
             _, free = fs_bytes(self.mounts.data)
-            if (used + reserved + headroom > budget or owner_bytes + reserved > budget * 3 // 4
+            if (used + reserved + headroom > budget or owner_bytes + reserved + headroom > budget * 3 // 4
                     or reserved + outstanding + headroom > free or inodes < count + 16):
                 raise QueueError(507, "Queue storage is at capacity")
             op = uuid.uuid4().hex
@@ -452,9 +457,11 @@ class QueueStore:
             elif row['state'] != 'ready':
                 raise QueueError(409, 'Queue job is not ready to schedule')
             edge = self.edge_for(row, edge_id)
-            self.db.execute("""UPDATE jobs SET state='queued',edge=?,output=?,policy=?,queued_at=?,
+            queue_order = self.db.execute('UPDATE queue_meta SET enqueue_seq=enqueue_seq+1 WHERE id=1 '
+                                          'RETURNING enqueue_seq').fetchone()[0]
+            self.db.execute("""UPDATE jobs SET state='queued',edge=?,output=?,policy=?,queued_at=?,queue_order=?,
                 retry_used=?,failure=NULL WHERE id=?""",
-                (edge.id, edge.destination, POLICY, self.now(), int(retry), job))
+                (edge.id, edge.destination, POLICY, self.now(), queue_order, int(retry), job))
         self.fault('conversion_scheduled')
         return self.job(owner, proof, job)
 
@@ -625,7 +632,7 @@ class QueueStore:
                     JOIN storage_entries ON storage_entries.job=jobs.id AND storage_entries.kind='input'
                     WHERE jobs.state=? AND jobs.expires>? AND owners.expires>? AND owners.revoked=0
                     AND jobs.cancel_reason IS NULL AND storage_entries.cleanup=0
-                    ORDER BY owners.dispatched,coalesce(jobs.queued_at,batches.created),batches.rowid,jobs.ordinal""",
+                    ORDER BY owners.dispatched,coalesce(jobs.queue_order,batches.rowid),batches.rowid,jobs.ordinal""",
                     (ready, now, now)).fetchall()
                 for row in rows:
                     if kind == 'convert':

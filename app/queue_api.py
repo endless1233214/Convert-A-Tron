@@ -371,6 +371,8 @@ class QueueBoundary:
         try:
             if queue is None:
                 raise QueueError(404, "Queue record unavailable")
+            if queue.lifetime.shutdown_requested:
+                raise QueueError(503, 'Queue execution lifetime is unavailable')
             state.queue_origin.validate(request)
             await self.app(scope, receive, send)
         except QueueError as exc:

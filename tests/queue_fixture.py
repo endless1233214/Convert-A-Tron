@@ -22,7 +22,8 @@ from app.queue_api import QueueOrigin, configure_transport, open_parts, seal_par
 from app.queue_storage import DB_PAGES, MIB, QueueMounts, sync_directory, sync_json
 from app.queue_runner import QueueRunner
 from app.queue_publication import copy_candidate
-from app.queue_store import SCHEMA_VERSION, QueueError, QueueStore, proof_digest
+from app.queue_store import APPLICATION_ID, SCHEMA, SCHEMA_VERSION, QueueError, QueueStore, proof_digest
+from app.recovery_fence import Lifetime
 from app.supervision import Attempt, Outcome, require_container_foreground
 
 ORIGIN = "https://queue.example.test:9443"
@@ -739,6 +740,34 @@ def invalid_stores():
           "approval replay, same-size corruption, missing input and missing reservation")
 
 
+def migration_recovery():
+    from app.queue_storage import private_file
+    with DATA.open(initialize=True) as identity:
+        with Lifetime.open(DATA.control, identity=identity, initialize=True) as lifetime:
+            database = DATA.control / 'queue.sqlite'
+            os.close(private_file(database))
+            with sqlite3.connect(database) as db:
+                db.executescript(SCHEMA)
+                db.execute(f'PRAGMA application_id={APPLICATION_ID}')
+                db.execute('PRAGMA user_version=1')
+                db.execute('INSERT INTO queue_meta VALUES(1,?,?,?)',(identity,lifetime.epoch,int(time.time())))
+                owner, proof = key(), bytes(32)
+                db.execute('INSERT INTO owners VALUES(?,?,0)',(owner,int(time.time())+3600))
+                db.execute('INSERT INTO credentials VALUES(?,?)',(owner,proof))
+            lifetime.finish()
+    child('crash','migration_before_commit','migrate')
+    require_refused()
+    with sqlite3.connect(database) as db:
+        assert db.execute('PRAGMA user_version').fetchone()[0] == 1
+    approve()
+    store = QueueStore(DATA)
+    store.open(recovery=True)
+    assert store.db.execute('PRAGMA user_version').fetchone()[0] == SCHEMA_VERSION
+    store.authorize(owner,proof)
+    store.close()
+    print('PASS transactional v1 migration interruption, epoch gate and owner preservation')
+
+
 def init_failure():
     child("crash", "schema_before_commit", "init")
     require_refused()
@@ -752,6 +781,8 @@ if __name__ == "__main__":
     if len(sys.argv) > 1:
         if sys.argv[1] == "init-failure":
             init_failure()
+        elif sys.argv[1] == 'migration':
+            migration_recovery()
         elif sys.argv[1] == 'background':
             require_container_foreground()
             asyncio.run(background_suite())

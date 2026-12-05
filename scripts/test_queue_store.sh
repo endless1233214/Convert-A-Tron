@@ -7,7 +7,9 @@ source_mode=${3:-candidate}
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
 stage=$(mktemp -d "${RUNNER_TEMP:-/tmp}/cat-queue.XXXXXXXX")
 mounted=()
+fault_container=''
 cleanup() {
+    if [[ -n $fault_container ]]; then docker rm -f "$fault_container" >/dev/null 2>&1 || true; fi
     local index
     for ((index=${#mounted[@]}-1; index>=0; index--)); do
         sudo umount "${mounted[index]}" || return
@@ -62,6 +64,8 @@ provision primary
 run
 provision bootstrap
 run init-failure
+provision migration
+run migration
 provision background
 run background
 if [[ $mode == disk ]]; then
@@ -81,6 +85,7 @@ if [[ $mode == disk ]]; then
             docker kill "$fault_container" >/dev/null
             test "$(docker wait "$fault_container")" = 137
             docker rm "$fault_container" >/dev/null
+            fault_container=''
         elif run execution-crash "$point"; then
             exit 1
         else

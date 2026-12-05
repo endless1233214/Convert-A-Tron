@@ -17,7 +17,7 @@ from pillow_heif import from_pillow
 from pypdf import PdfReader, PdfWriter
 
 from app.formats import IMAGE_OUTPUTS
-from app.registry import BY_PAIR, DIRECT_EDGES, PDF_RENDER, options_for
+from app.registry import BY_PAIR, DIRECT_EDGES, PDF_RENDER, name_hint, options_for
 from app.retained_adapters import odt
 from app.supervision import Attempt, Outcome
 
@@ -139,5 +139,12 @@ def exercise_matrix(base: Path, lifetime):
     data = execute(lifetime, base, silent, ('identify','upload','json'))
     options = options_for(data['format'], data['characteristics'])
     assert options and BY_PAIR['mp4','mp3'] not in options
+    aliases = {'jpeg':'jpg', 'tif':'tiff', 'hif':'heic'}
+    for alias, kind in aliases.items():
+        alias_input = isolated / f'alias.{alias.upper()}'
+        alias_input.write_bytes(canonical[kind].read_bytes())
+        alias_input.chmod(0o400)
+        data = execute(lifetime, base, alias_input, ('identify','upload','json'))
+        assert data['format'] == name_hint(alias) == kind
     assert len(DIRECT_EDGES) == 123
     print('PASS retained matrix 123 direct pairs, PDF rendering, content identification and track exclusion', flush=True)
