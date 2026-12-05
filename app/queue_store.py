@@ -100,6 +100,7 @@ class QueueStore:
         self.fault = fault or (lambda _: None)
         self.thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="queue-store")
         self.pending = 0
+        self.copy_claims: set[str] = set()
         self.stack = ExitStack()
         self.db: sqlite3.Connection | None = None
 
@@ -431,15 +432,23 @@ class QueueStore:
         return self.mounts.workspace / generation, output_key
 
     def publication_target(self, job: str, output_key: str):
+        if output_key in self.copy_claims:
+            raise QueueError(409, "Result copy is already in progress")
         row = self.db.execute("SELECT bytes FROM storage_entries WHERE id=? AND job=? AND kind='publication'",
                               (output_key, job)).fetchone()
         if row is None:
             raise QueueError(409, "Output reservation unavailable")
+        self.copy_claims.add(output_key)
         return self.mounts.data / "results" / output_key, row["bytes"]
+
+    def release_copy_claim(self, key: str) -> None:
+        self.copy_claims.discard(key)
 
     def commit_publication(self, job: str, key: str, finished, size: int, digest: str):
         # The short visibility transaction rechecks the supervisor latch and the DB claim together.
         with finished.publication(finished.generation), self.transaction():
+            if key not in self.copy_claims:
+                raise QueueError(409, "Result copy has no authorized claimant")
             changed = self.db.execute("""UPDATE attempts SET ended=? WHERE job=? AND generation=? AND epoch=?
                 AND ended IS NULL""", (self.now(), job, finished.generation, self.lifetime.epoch)).rowcount
             reserved = self.db.execute("""UPDATE storage_entries SET kind='result',bytes=?,charge=?,digest=?
@@ -528,7 +537,9 @@ class QueueStore:
         if ({item.name for item in (self.mounts.data / "results").iterdir()} != results
                 or any((self.mounts.data / "incoming").iterdir())
                 or any((self.mounts.data / "quarantine").iterdir())
-                or any(item.name != ".queue-store" for item in self.mounts.workspace.iterdir())):
+                or any(item.name != ".queue-store" for item in self.mounts.workspace.iterdir())
+                or {item.name for item in self.mounts.data.iterdir()} != {".queue-store", "incoming", "objects",
+                                                                        "results", "quarantine"}):
             self.quarantine_storage()
         with self.transaction():
             self.db.execute("DELETE FROM storage_entries WHERE kind='quarantine'")

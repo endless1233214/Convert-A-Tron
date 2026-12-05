@@ -242,10 +242,17 @@ def publication_and_pressure():
                              arguments=("convert", "png", "jpg")).wait()
     assert finished.outcome is Outcome.SUCCESS
     target, limit = store.publication_target(job, output)
+    try:
+        store.publication_target(job, output)
+    except QueueError as exc:
+        assert exc.status == 409
+    else:
+        raise AssertionError("Concurrent candidate copy claimed the same destination")
     size, fingerprint = copy_candidate(finished, "jpg", target, limit)
     assert target.stat().st_dev != workspace.stat().st_dev
     assert store.batch(owner, proof, batch)["jobs"][0]["state"] == "running"
     store.commit_publication(job, output, finished, size, fingerprint)
+    store.release_copy_claim(output)
     assert not workspace.exists() and store.batch(owner, proof, batch)["jobs"][0]["state"] == "completed"
     store.close()
     store = QueueStore(DATA)

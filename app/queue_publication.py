@@ -42,8 +42,8 @@ def copy_candidate(finished, kind: str, destination: Path, limit: int) -> tuple[
 
 
 async def publish_candidate(store, job: str, key: str, finished, kind: str) -> None:
-    destination, limit = await store.call(store.publication_target, job, key)
     with anyio.CancelScope(shield=True):
+        destination, limit = await store.call(store.publication_target, job, key)
         try:
             size, digest = await anyio.to_thread.run_sync(copy_candidate, finished, kind, destination, limit)
             await store.call(store.commit_publication, job, key, finished, size, digest, critical=True)
@@ -52,3 +52,5 @@ async def publish_candidate(store, job: str, key: str, finished, kind: str) -> N
             with suppress(OSError, RuntimeError, QueueError, sqlite3.Error):
                 await store.call(store.abandon_publication, job, key, finished, critical=True)
             raise
+        finally:
+            await store.call(store.release_copy_claim, key, critical=True)
