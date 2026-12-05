@@ -43,11 +43,21 @@ class Proxy(BaseHTTPRequestHandler):
         cls = type(self)
         length = int(self.headers.get('Content-Length', '0'))
         if length > MAX_REQUEST:
+            self.close_connection = True
+            # Discard a bounded near-limit request so closing the TLS connection
+            # after the error response cannot reset a browser still sending bytes.
+            if length <= MAX_REQUEST + 16 * 1024:
+                self.connection.settimeout(5)
+                remaining = length
+                while remaining:
+                    block = self.rfile.read(min(remaining, 16 * 1024))
+                    if not block:
+                        return
+                    remaining -= len(block)
             self.send_response(413)
             self.send_header('Content-Length', '0')
             self.send_header('Connection', 'close')
             self.end_headers()
-            self.close_connection = True
             return
         headers = {key: value for key, value in self.headers.items()
                    if not key.lower().startswith('x-forwarded-') and key.lower() not in ('host','connection','forwarded')}
