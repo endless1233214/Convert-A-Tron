@@ -23,7 +23,8 @@ from .jobs import JobAdmission, periodic_sweep, sweep_jobs
 from .registry import (BY_PAIR, CATEGORY_ENGINE, EDGES, ENGINES, INPUT_IDS, STANDALONE_ENGINES,
                        canonical_output, mime_types, name_hint, options_for, public_edge)
 from .landlock import prctl
-from .queue_api import QueueBoundary, queue_lifespan, router as queue_router
+from .queue_api import HEADERS as QUEUE_HEADERS, QueueBoundary, queue_lifespan, router as queue_router
+from .queue_store import MAX_OWNER_JOBS
 from .staged import StagedUploads, owner_cookie
 from .storage import Storage
 from .uploads import files_for, parse_upload, stage_uploads, upload_name
@@ -78,7 +79,7 @@ async def storage_error(request: Request, exc: OSError):
 
 
 def render_template(name: str, **context: str) -> str:
-    template = Template((TEMPLATES_DIR / name).read_text())
+    template = Template((TEMPLATES_DIR / name).read_text(encoding="utf-8"))
     return template.safe_substitute(context)
 
 
@@ -93,7 +94,16 @@ def upload_schema(*, multiple: bool = False, output: bool = False) -> dict:
 
 
 @app.get("/", response_class=HTMLResponse)
-def index() -> str:
+def index(request: Request) -> Response:
+    if getattr(request.app.state, "queue", None) is not None:
+        return HTMLResponse(render_template("batch.html", max_files=str(MAX_OWNER_JOBS),
+                                            max_file=str(config.MAX_UPLOAD_MB),
+                                            max_request=str(config.MAX_REQUEST_MB),
+                                            upload_timeout=str(config.UPLOAD_TIMEOUT_SECONDS)),
+                            headers=QUEUE_HEADERS | {
+                                "Content-Security-Policy": "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+                                "Referrer-Policy": "no-referrer",
+                            })
     sections = []
     for category in CATEGORIES:
         cards = []
@@ -110,7 +120,7 @@ def index() -> str:
             f'<section class="format-section" id="{category.lower()}"><div class="section-heading"><h2>{escape(category)}</h2>'
             f'<span>{len(cards)} formats</span></div><div class="format-grid">{"".join(cards)}</div></section>'
         )
-    return render_template("index.html", format_sections="".join(sections))
+    return HTMLResponse(render_template("index.html", format_sections="".join(sections)))
 
 
 @app.get("/convert/{input_format}", response_class=HTMLResponse)

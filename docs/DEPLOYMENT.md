@@ -4,7 +4,7 @@ No production or appliance management credentials are needed for Linux CI. The a
 
 ## Opt-in queue qualification
 
-The queue requires its dedicated HTTPS transport, separate capped filesystems, a private PID namespace and operator-mediated dirty recovery. Existing deployment samples continue to describe the default converter. Review the disposable ext4, tmpfs and reverse-proxy qualification before preparing any queue deployment profile. [Queue deployment constraints](004b-3-background-execution.md)
+The queue requires its dedicated HTTPS transport, separate capped filesystems, a private PID namespace and operator-mediated dirty recovery. Existing deployment samples continue to describe the default converter. Review the disposable ext4, tmpfs and reverse-proxy qualification before preparing any queue deployment profile. [Queue deployment constraints](004b-3-background-execution.md) · [Batch interface and qualification](004b-4-batch-workflow.md)
 
 ## Scratch options
 

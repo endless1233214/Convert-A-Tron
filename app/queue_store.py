@@ -26,7 +26,7 @@ from .queue_storage import DB_PAGES, MIB, PAGE_SIZE, QueueMounts, fs_bytes, sync
 from .recovery_fence import Lifetime, _identifier
 
 APPLICATION_ID = 0x43415451
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 POLICY = 'retained-v1'
 RESULT_TTL = 3600
 EDGES_BY_ID = {edge.id: edge for edge in EDGES}
@@ -34,6 +34,10 @@ ACTIVE = ('identifying', 'running')
 WAITING = ('uploaded', 'ready', 'queued', 'interrupted')
 MAX_OWNERS = 64
 MAX_OPERATIONS = 256
+MAX_OWNER_INTAKE_OPERATIONS = 64
+MAX_MUTATIONS = 256
+MAX_OWNER_MUTATIONS = 32
+MUTATION_TTL = 15 * 60
 MAX_JOBS = 32
 MAX_OWNER_JOBS = 8
 MAX_INTAKES = 4
@@ -57,17 +61,6 @@ CREATE TABLE jobs (id TEXT PRIMARY KEY, owner TEXT NOT NULL, batch TEXT NOT NULL
       CHECK(state IN ('uploaded','identifying','ready','queued','running','completed','failed','cancelled',
       'interrupted','expired')), expires INTEGER NOT NULL,
     UNIQUE(batch,ordinal), UNIQUE(owner,id), FOREIGN KEY(owner,batch) REFERENCES batches(owner,id));
-CREATE TRIGGER job_transition BEFORE UPDATE OF state ON jobs
-WHEN NEW.state IS NOT OLD.state AND NOT (
-    (OLD.state='uploaded' AND NEW.state IN ('identifying','cancelled','expired')) OR
-    (OLD.state='identifying' AND NEW.state IN ('ready','failed','cancelled','interrupted')) OR
-    (OLD.state='ready' AND NEW.state IN ('queued','cancelled','expired')) OR
-    (OLD.state='queued' AND NEW.state IN ('running','cancelled','expired')) OR
-    (OLD.state='running' AND NEW.state IN ('completed','failed','cancelled','interrupted')) OR
-    (OLD.state='interrupted' AND NEW.state IN ('uploaded','queued','cancelled','expired')) OR
-    (OLD.state='completed' AND NEW.state IN ('failed','expired')) OR
-    (OLD.state IN ('failed','cancelled') AND NEW.state='expired'))
-BEGIN SELECT RAISE(ABORT,'invalid job transition'); END;
 CREATE TABLE attempts (job TEXT NOT NULL REFERENCES jobs ON DELETE CASCADE, number INTEGER NOT NULL CHECK(number>0),
     generation TEXT NOT NULL UNIQUE, epoch TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('probe','convert')),
     lease_until INTEGER NOT NULL, ended INTEGER, PRIMARY KEY(job,number));
@@ -108,10 +101,33 @@ MIGRATION_2 = (
 )
 
 
+JOB_TRANSITION = """
+CREATE TRIGGER job_transition BEFORE UPDATE OF state ON jobs
+WHEN NEW.state IS NOT OLD.state AND NOT (
+    (OLD.state='uploaded' AND NEW.state IN ('identifying','cancelled','expired')) OR
+    (OLD.state='identifying' AND NEW.state IN ('ready','failed','cancelled','interrupted')) OR
+    (OLD.state='ready' AND NEW.state IN ('queued','cancelled','expired')) OR
+    (OLD.state='queued' AND NEW.state IN ('running','failed','cancelled','expired')) OR
+    (OLD.state='running' AND NEW.state IN ('completed','failed','cancelled','interrupted')) OR
+    (OLD.state='interrupted' AND NEW.state IN ('uploaded','queued','cancelled','expired')) OR
+    (OLD.state='completed' AND NEW.state IN ('failed','expired')) OR
+    (OLD.state IN ('failed','cancelled') AND NEW.state='expired'))
+BEGIN SELECT RAISE(ABORT,'invalid job transition'); END;
+"""
+MUTATIONS_SCHEMA = """
+CREATE TABLE mutations (
+    owner TEXT NOT NULL REFERENCES owners ON DELETE CASCADE,
+    method TEXT NOT NULL, operation TEXT NOT NULL, target TEXT NOT NULL, key TEXT NOT NULL,
+    fingerprint TEXT NOT NULL CHECK(length(fingerprint)=64), receipt TEXT NOT NULL,
+    expires INTEGER NOT NULL, PRIMARY KEY(owner,method,operation,target,key));
+"""
+
+
 class QueueError(Exception):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, **details):
         super().__init__(message)
         self.status = status
+        self.details = details
 
 
 def proof_digest(owner: str, proof: str) -> bytes:
@@ -201,7 +217,7 @@ class QueueStore:
                 sync_directory(self.mounts.control)
             version = self.db.execute('PRAGMA user_version').fetchone()[0]
             if (self.db.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID
-                    or version not in (1, SCHEMA_VERSION)
+                    or version not in (1, 2, SCHEMA_VERSION)
                     or self.db.execute("PRAGMA quick_check").fetchone()[0] != "ok"
                     or self.db.execute("PRAGMA foreign_key_check").fetchone() is not None):
                 raise RuntimeError("Unsupported or inconsistent queue schema")
@@ -213,6 +229,12 @@ class QueueStore:
             with self.transaction():
                 if version == 1:
                     self.migrate_v1()
+                if version < 3:
+                    self.db.execute("DROP TRIGGER IF EXISTS job_transition")
+                    self.db.execute(JOB_TRANSITION)
+                    self.db.execute(MUTATIONS_SCHEMA)
+                    self.db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
+                    self.fault('batch_migration_before_commit')
                 self.db.execute("UPDATE queue_meta SET epoch=? WHERE id=1", (self.lifetime.epoch,))
             data_capacity, _ = fs_bytes(self.mounts.data)
             workspace_capacity, _ = fs_bytes(self.mounts.workspace)
@@ -242,7 +264,6 @@ class QueueStore:
         # V1 had no public result route or scheduler. Derive the signature in the
         # fixture-only completed case by binding no new authority to those results.
         self.db.execute("UPDATE jobs SET failure='previous_policy' WHERE state='completed' AND output IS NULL")
-        self.db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
         self.fault('migration_before_commit')
 
     def now(self) -> int:
@@ -288,11 +309,27 @@ class QueueStore:
         if state.f_bavail * state.f_frsize < 2 * DB_PAGES * PAGE_SIZE + 4 * MIB or state.f_favail < 16:
             raise QueueError(507, "Queue control storage is at capacity")
 
+    def browser_sessions(self, credentials: dict[str, bytes]) -> tuple[list[str], list[str]]:
+        owners, stale = [], []
+        for owner, digest in credentials.items():
+            try:
+                self.authorize(owner, digest)
+            except QueueError as exc:
+                if exc.status != 404:
+                    raise
+                stale.append(owner)
+            else:
+                owners.append(owner)
+        return owners, stale
+
     def create_owner(self) -> tuple[str, str, int]:
         self.control_headroom()
         owner, proof, expires = uuid.uuid4().hex, secrets.token_urlsafe(32), self.now() + SESSION_TTL
         with self.transaction():
-            if self.db.execute("SELECT count(*) FROM owners").fetchone()[0] >= MAX_OWNERS:
+            now = self.now()
+            active = self.db.execute("SELECT count(*) FROM owners WHERE revoked=0 AND expires>?", (now,)).fetchone()[0]
+            total = self.db.execute("SELECT count(*) FROM owners").fetchone()[0]
+            if active >= MAX_OWNERS or total >= 2 * MAX_OWNERS:
                 raise QueueError(429, "Queue sessions are at capacity")
             self.db.execute("INSERT INTO owners(id,expires) VALUES(?,?)", (owner, expires))
             self.db.execute("INSERT INTO credentials VALUES(?,?)", (owner, proof_digest(owner, proof)))
@@ -357,9 +394,11 @@ class QueueStore:
             self.control_headroom()
             used, jobs, reservations, provisional = self._usage(None)
             owner_bytes, owned, owner_reservations, owner_provisional = self._usage(owner)
+            total_operations, owner_operations = self.db.execute(
+                "SELECT count(*),coalesce(sum(owner=?),0) FROM operations", (owner,)).fetchone()
             if (jobs + provisional + count > MAX_JOBS or owned + owner_provisional + count > MAX_OWNER_JOBS
                     or reservations >= MAX_INTAKES or owner_reservations >= MAX_OWNER_INTAKES
-                    or self.db.execute("SELECT count(*) FROM operations").fetchone()[0] >= MAX_OPERATIONS):
+                    or total_operations >= MAX_OPERATIONS or owner_operations >= MAX_OWNER_INTAKE_OPERATIONS):
                 raise QueueError(429, "Queue intake is at capacity")
             reserved = charge(limit) + count * PAGE_SIZE * 2
             capacity, free = fs_bytes(self.mounts.data)
@@ -408,7 +447,11 @@ class QueueStore:
     def view_job(self, row) -> dict:
         dto = {key: row[key] for key in ('id','name','state','expires','edge','output','failure','retry_used')}
         dto['cancellation_pending'] = row['cancel_reason'] is not None and row['state'] in ACTIVE
-        dto['identification'] = json.loads(row['detected']) if row['detected'] else None
+        detected = json.loads(row['detected']) if row['detected'] else None
+        if detected and row['state'] == 'ready':
+            detected['options'] = [public_edge(edge) for edge in
+                                   options_for(detected['format'], detected['characteristics'])]
+        dto['identification'] = detected
         return dto
 
     def owned_job(self, owner: str, proof: bytes, job: str):
@@ -424,16 +467,91 @@ class QueueStore:
     def batches(self, owner: str, proof: bytes) -> list:
         self.authorize(owner, proof)
         return [dict(row) for row in self.db.execute("""
-            SELECT batches.id,batches.created,count(jobs.id) AS count FROM batches
+            SELECT batches.id,batches.created,count(jobs.id) AS count,
+                   (SELECT name FROM jobs WHERE batch=batches.id AND name!='' ORDER BY ordinal LIMIT 1) AS name
+            FROM batches
             LEFT JOIN jobs ON jobs.batch=batches.id WHERE batches.owner=?
             GROUP BY batches.id ORDER BY batches.created DESC,batches.id LIMIT 32""", (owner,))]
 
-    def batch(self, owner: str, proof: bytes, batch: str) -> dict:
+    def owned_batch(self, owner: str, proof: bytes, batch: str) -> list:
         self.authorize(owner, proof)
         if self.db.execute("SELECT 1 FROM batches WHERE id=? AND owner=?", (batch, owner)).fetchone() is None:
             raise QueueError(404, "Queue record unavailable")
-        jobs = self.db.execute("SELECT * FROM jobs WHERE owner=? AND batch=? ORDER BY ordinal", (owner, batch))
-        return {"id": batch, "jobs": [self.view_job(row) for row in jobs]}
+        return self.db.execute("SELECT * FROM jobs WHERE owner=? AND batch=? ORDER BY ordinal",
+                               (owner, batch)).fetchall()
+
+    def batch(self, owner: str, proof: bytes, batch: str) -> dict:
+        return {"id": batch, "jobs": [self.view_job(row) for row in self.owned_batch(owner, proof, batch)]}
+
+    def preview(self, owner: str, proof: bytes, batch: str) -> dict:
+        destinations = {}
+        now = self.now()
+        rows = self.owned_batch(owner, proof, batch)
+        for row in rows:
+            if row['state'] != 'ready' or row['expires'] <= now:
+                continue
+            detected = json.loads(row['detected'])
+            for edge in options_for(detected['format'], detected['characteristics']):
+                item = destinations.setdefault(edge.destination, {"output": edge.destination, "jobs": {}})
+                item["jobs"][row['id']] = public_edge(edge)
+        return {"id": batch, "outputs": list(destinations.values())}
+
+    def mutation(self, owner: str, proof: bytes, scope: tuple[str, str, str], key: str) -> dict:
+        self.authorize(owner, proof)
+        row = self.find_mutation(owner, scope, key)
+        if row is None:
+            raise QueueError(404, "Queue record unavailable")
+        return json.loads(row['receipt'])
+
+    def find_mutation(self, owner: str, scope: tuple[str, str, str], key: str):
+        return self.db.execute("""SELECT fingerprint,receipt FROM mutations WHERE owner=? AND method=?
+            AND operation=? AND target=? AND key=? AND expires>?""", (owner, *scope, key, self.now())).fetchone()
+
+    def mutate(self, owner: str, proof: bytes, scope: tuple[str, str, str], key: str,
+               payload, action) -> dict:
+        fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        with self.transaction():
+            self.authorize(owner, proof)
+            row = self.find_mutation(owner, scope, key)
+            if row is not None:
+                if row['fingerprint'] != fingerprint:
+                    raise QueueError(409, 'Idempotency key belongs to a different request')
+                return json.loads(row['receipt'])
+            self.control_headroom()
+            now = self.now()
+            self.db.execute('DELETE FROM mutations WHERE expires<=?', (now,))
+            total, owned = self.db.execute('SELECT count(*),sum(owner=?) FROM mutations', (owner,)).fetchone()
+            if total >= MAX_MUTATIONS or (owned or 0) >= MAX_OWNER_MUTATIONS:
+                raise QueueError(429, 'Queue mutation records are at capacity')
+            receipt = action()
+            self.db.execute('INSERT INTO mutations VALUES(?,?,?,?,?,?,?,?)',
+                            (owner, *scope, key, fingerprint, json.dumps(receipt), now + MUTATION_TTL))
+        return receipt
+
+    def schedule_batch(self, owner: str, proof: bytes, batch: str, selections: dict[str, str], key: str) -> dict:
+        def apply():
+            rows = {row['id']: row for row in self.owned_batch(owner, proof, batch)}
+            planned, errors = [], {}
+            for job, edge_id in selections.items():
+                try:
+                    if job not in rows:
+                        raise QueueError(404, 'Job is unavailable in this batch')
+                    row = rows[job]
+                    edge = self.schedule_edge(row, edge_id)
+                    if edge is not None:
+                        planned.append((row['ordinal'], job, edge))
+                except QueueError as exc:
+                    errors[job] = str(exc)
+            if errors:
+                raise QueueError(409, 'Correct the selected jobs before scheduling', jobs=errors)
+            for _, job, edge in sorted(planned):
+                self.enqueue(job, edge)
+            return {"status": "accepted", "batch": batch, "jobs": [job for job in rows if job in selections]}
+
+        scope = ("POST", "schedule", f"/api/queue/owners/{owner}/batches/{batch}")
+        receipt = self.mutate(owner, proof, scope, key, selections, apply)
+        self.fault('conversion_scheduled')
+        return receipt
 
     def edge_for(self, row, edge_id: str):
         detected = json.loads(row['detected']) if row['detected'] else {}
@@ -443,59 +561,105 @@ class QueueStore:
             raise QueueError(422, 'Conversion edge unavailable for this input')
         return edge
 
-    def schedule(self, owner: str, proof: bytes, job: str, edge_id: str, retry: bool = False) -> dict:
-        with self.transaction():
+    def schedule_edge(self, row, edge_id: str, retry: bool = False):
+        if not retry and row['edge'] == edge_id and row['policy'] == POLICY:
+            # An accepted edge is immutable, including after the worker leaves the queue.
+            return None
+        if row['expires'] <= self.now() or row['cancel_reason'] is not None:
+            raise QueueError(409, 'Queue job is no longer eligible')
+        if retry:
+            if row['state'] != 'interrupted' or row['retry_used'] or not row['edge'] or row['policy'] != POLICY:
+                raise QueueError(409, 'Queue retry unavailable')
+            edge_id = row['edge']
+        elif row['state'] != 'ready':
+            raise QueueError(409, 'Queue job is not ready to schedule')
+        return self.edge_for(row, edge_id)
+
+    def enqueue(self, job: str, edge, retry: bool = False) -> None:
+        queue_order = self.db.execute('UPDATE queue_meta SET enqueue_seq=enqueue_seq+1 WHERE id=1 '
+                                      'RETURNING enqueue_seq').fetchone()[0]
+        self.db.execute("""UPDATE jobs SET state='queued',edge=?,output=?,policy=?,queued_at=?,queue_order=?,
+            retry_used=?,failure=NULL WHERE id=?""",
+            (edge.id, edge.destination, POLICY, self.now(), queue_order, int(retry), job))
+
+    def schedule(self, owner: str, proof: bytes, job: str, edge_id: str,
+                 retry: bool = False, key: str | None = None) -> dict:
+        def apply():
             row = self.owned_job(owner, proof, job)
-            if row['expires'] <= self.now() or row['cancel_reason'] is not None:
-                raise QueueError(409, 'Queue job is no longer eligible')
-            if retry:
-                if row['state'] != 'interrupted' or row['retry_used'] or not row['edge'] or row['policy'] != POLICY:
-                    raise QueueError(409, 'Queue retry unavailable')
-                edge_id = row['edge']
-            elif row['state'] == 'queued' and row['edge'] == edge_id:
-                return self.view_job(row)
-            elif row['state'] != 'ready':
-                raise QueueError(409, 'Queue job is not ready to schedule')
-            edge = self.edge_for(row, edge_id)
-            queue_order = self.db.execute('UPDATE queue_meta SET enqueue_seq=enqueue_seq+1 WHERE id=1 '
-                                          'RETURNING enqueue_seq').fetchone()[0]
-            self.db.execute("""UPDATE jobs SET state='queued',edge=?,output=?,policy=?,queued_at=?,queue_order=?,
-                retry_used=?,failure=NULL WHERE id=?""",
-                (edge.id, edge.destination, POLICY, self.now(), queue_order, int(retry), job))
+            edge = self.schedule_edge(row, edge_id, retry)
+            if edge is not None:
+                self.enqueue(job, edge, retry)
+            return {"status": "accepted", "job": job}
+
+        if key is None:
+            with self.transaction():
+                apply()
+            receipt = self.job(owner, proof, job)
+        else:
+            scope = ("POST", "retry" if retry else "schedule", f"/api/queue/owners/{owner}/jobs/{job}")
+            receipt = self.mutate(owner, proof, scope, key, edge_id, apply)
         self.fault('conversion_scheduled')
-        return self.job(owner, proof, job)
+        return receipt
 
     def terminal(self, row, state: str, reason: str | None = None) -> None:
         job = row['id']
         # The existing trigger allows active expiry through the cancellation edge.
         if row['state'] in ACTIVE and state == 'expired':
             self.db.execute("UPDATE jobs SET state='cancelled' WHERE id=?", (job,))
-        self.db.execute("""UPDATE jobs SET state=?,name='',detected=NULL,failure=?,cancel_reason=NULL,
-            expires=? WHERE id=?""", (state, reason, self.now() + TOMBSTONE_TTL, job))
+        self.db.execute("""UPDATE jobs SET state=?,name=CASE WHEN ?='expired' THEN '' ELSE name END,
+            detected=NULL,failure=?,cancel_reason=NULL,expires=? WHERE id=?""", (state, state, reason, self.now() + TOMBSTONE_TTL, job))
         self.db.execute("UPDATE storage_entries SET cleanup=1 WHERE job=?", (job,))
 
-    def cancel(self, owner: str, proof: bytes, job: str) -> None:
-        with self.transaction():
+    def request_cancel(self, row) -> None:
+        if row['state'] in ACTIVE:
+            self.db.execute("UPDATE jobs SET cancel_reason=coalesce(cancel_reason,'cancelled') WHERE id=?", (row['id'],))
+        elif row['state'] in WAITING:
+            self.terminal(row, 'cancelled')
+
+    def cancel(self, owner: str, proof: bytes, job: str, key: str | None = None) -> None:
+        def apply():
             row = self.owned_job(owner, proof, job)
-            if row['state'] == 'cancelled':
-                return
-            if row['state'] in ACTIVE:
-                self.db.execute("UPDATE jobs SET cancel_reason=coalesce(cancel_reason,'cancelled') WHERE id=?", (job,))
-            elif row['state'] in WAITING:
-                self.terminal(row, 'cancelled')
-            else:
+            if row['state'] not in (*ACTIVE, *WAITING, 'cancelled'):
                 raise QueueError(409, 'Queue job is not cancellable')
+            self.request_cancel(row)
+            return {"status": "accepted", "job": job}
+
+        if key is None:
+            with self.transaction():
+                apply()
+        else:
+            scope = ("POST", "cancel", f"/api/queue/owners/{owner}/jobs/{job}")
+            self.mutate(owner, proof, scope, key, None, apply)
         self.fault('cancellation_committed')
         self.cleanup()
 
-    def delete_result(self, owner: str, proof: bytes, job: str) -> None:
-        with self.transaction():
+    def cancel_batch(self, owner: str, proof: bytes, batch: str, key: str) -> dict:
+        def apply():
+            for row in self.owned_batch(owner, proof, batch):
+                self.request_cancel(row)
+            return {"status": "accepted", "batch": batch}
+
+        scope = ("POST", "cancel", f"/api/queue/owners/{owner}/batches/{batch}")
+        receipt = self.mutate(owner, proof, scope, key, None, apply)
+        self.fault('cancellation_committed')
+        self.cleanup()
+        return receipt
+
+    def delete_result(self, owner: str, proof: bytes, job: str, key: str | None = None) -> None:
+        def apply():
             row = self.owned_job(owner, proof, job)
-            if row['state'] == 'expired':
-                return
-            if row['state'] != 'completed':
+            if row['state'] == 'completed':
+                self.terminal(row, 'expired', 'result_deleted')
+            elif row['state'] != 'expired':
                 raise QueueError(409, 'Queue result is unavailable')
-            self.terminal(row, 'expired')
+            return {"status": "accepted", "job": job}
+
+        if key is None:
+            with self.transaction():
+                apply()
+        else:
+            scope = ("DELETE", "result", f"/api/queue/owners/{owner}/jobs/{job}")
+            self.mutate(owner, proof, scope, key, None, apply)
         self.cleanup()
 
     def revoke(self, owner: str, proof: bytes) -> None:
@@ -634,6 +798,7 @@ class QueueStore:
                     AND jobs.cancel_reason IS NULL AND storage_entries.cleanup=0
                     ORDER BY owners.dispatched,coalesce(jobs.queue_order,batches.rowid),batches.rowid,jobs.ordinal""",
                     (ready, now, now)).fetchall()
+                blocked_owners = set()
                 for row in rows:
                     if kind == 'convert':
                         try:
@@ -645,6 +810,10 @@ class QueueStore:
                             continue
                     else:
                         edge = None
+                    # Each job in this stage has the same pledge. An owner's next job
+                    # cannot fit until charges are released or another owner is considered.
+                    if row['owner'] in blocked_owners:
+                        continue
                     generation = uuid.uuid4().hex
                     try:
                         workspace, output = self.reserve_attempt(row, generation, kind,
@@ -652,6 +821,7 @@ class QueueStore:
                                                                   self.result_limit if edge else 0)
                     except QueueError as exc:
                         if exc.status == 507:
+                            blocked_owners.add(row['owner'])
                             continue
                         raise
                     number = self.db.execute('SELECT coalesce(max(number),0)+1 FROM attempts WHERE job=?',
@@ -796,7 +966,10 @@ class QueueStore:
 
     def acquire_pin(self, owner: str, proof: bytes, job: str) -> dict:
         row = self.owned_job(owner, proof, job)
-        if row['state'] != 'completed' or row['expires'] <= self.now() or row['output'] is None:
+        if (row['state'] == 'completed' and row['expires'] <= self.now()
+                or row['state'] == 'expired' and row['failure'] == 'result_expired'):
+            raise QueueError(410, 'Retained result has expired')
+        if row['state'] != 'completed' or row['output'] is None:
             raise QueueError(404, 'Completed result unavailable')
         if len(self.pins) >= 4 or sum(pin['owner'] == owner for pin in self.pins.values()) >= 2:
             raise QueueError(429, 'Download slots are busy')
@@ -831,7 +1004,9 @@ class QueueStore:
                 WHERE (jobs.expires<=? OR owners.expires<=?)""", (now, now)).fetchall():
                 if row['state'] in ACTIVE:
                     self.db.execute("UPDATE jobs SET cancel_reason=coalesce(cancel_reason,'expired') WHERE id=?", (row['id'],))
-                elif row['state'] in WAITING or row['state'] == 'completed':
+                elif row['state'] == 'completed':
+                    self.terminal(row, 'expired', 'result_expired')
+                elif row['state'] in WAITING:
                     self.terminal(row, 'expired')
             self.db.execute("DELETE FROM jobs WHERE state IN ('failed','cancelled','expired') AND expires<=? "
                             "AND id NOT IN (SELECT job FROM storage_entries WHERE job IS NOT NULL)", (now,))
@@ -839,7 +1014,8 @@ class QueueStore:
                             "(SELECT operation FROM storage_entries WHERE operation IS NOT NULL)", (now,))
             self.db.execute("DELETE FROM batches WHERE id NOT IN (SELECT batch FROM jobs) "
                             "AND id NOT IN (SELECT batch FROM operations WHERE batch IS NOT NULL)")
-            self.db.execute("DELETE FROM owners WHERE expires<=? AND id NOT IN (SELECT owner FROM operations) "
+            self.db.execute("DELETE FROM mutations WHERE expires<=?", (now,))
+            self.db.execute("DELETE FROM owners WHERE (expires<=? OR revoked=1) AND id NOT IN (SELECT owner FROM operations) "
                             "AND id NOT IN (SELECT owner FROM batches)", (now,))
         self.cleanup()
 

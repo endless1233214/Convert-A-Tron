@@ -25,6 +25,10 @@ For a dedicated, administrator-verified disk scratch mount use [compose.disk.yml
 
 On a Docker-based TrueNAS release, use **Apps → Discover → Install via YAML** with the same image-based Compose file. Replace variable references with explicit values if your installation has no Compose `.env` file. Keep the writable `/data` mount dedicated to this app. With a host path, grant UID/GID 568 access and confirm the filesystem supports directory locking. Formal Community Apps inclusion is a project objective. [TrueNAS custom apps](https://apps.truenas.com/managing-apps/installing-custom-apps/) · [Catalog roadmap](docs/ROADMAP.md)
 
+## Opt-in batch conversion
+
+On a dedicated, trusted HTTPS hostname the queue accepts multiple files in one upload, identifies them in the background and offers compatible outputs with fidelity notes. The batch history shows each file independently, with cancellation, a single authorized retry after interruption, and native downloads until the result deadline. [Queue deployment and API](docs/004b-4-batch-workflow.md)
+
 ## Resource limits and retention
 
 Limits marked MiB use 1,048,576 bytes per MiB. Set environment variables through the stack or container settings. Dockge's example exposes the most common controls.

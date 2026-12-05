@@ -1,6 +1,6 @@
 # Conversion API
 
-The optional dedicated HTTPS queue adds owner-scoped intake, background identification, one-edge scheduling, retry and retained downloads. The legacy endpoints below remain available in the default converter. [Queue API](004b-3-background-execution.md#owner-api)
+The optional dedicated HTTPS queue adds owner-scoped batch intake, background identification, shared compatibility preview, atomic scheduling, retries and retained downloads. The legacy endpoints below remain available in the default converter. [Queue API](004b-4-batch-workflow.md#batch-api)
 
 Use a trusted private instance. File content is identified in a bounded worker; filename and MIME are hints. Keep tokens out of URLs, logs and persistent browser storage.
 

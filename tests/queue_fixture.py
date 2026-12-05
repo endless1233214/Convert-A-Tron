@@ -22,7 +22,7 @@ from app.queue_api import QueueOrigin, configure_transport, open_parts, seal_par
 from app.queue_storage import DB_PAGES, MIB, QueueMounts, sync_directory, sync_json
 from app.queue_runner import QueueRunner
 from app.queue_publication import copy_candidate
-from app.queue_store import APPLICATION_ID, SCHEMA, SCHEMA_VERSION, QueueError, QueueStore, proof_digest
+from app.queue_store import APPLICATION_ID, JOB_TRANSITION, SCHEMA, SCHEMA_VERSION, QueueError, QueueStore, proof_digest
 from app.recovery_fence import Lifetime
 from app.supervision import Attempt, Outcome, require_container_foreground
 
@@ -202,6 +202,106 @@ async def api_suite():
         print("PASS queue HTTPS origin, cookie isolation, concurrent owners, intake replay, cancellation and commit-time revocation")
 
 
+async def batch_suite():
+    configure_transport()
+    async with app.router.lifespan_context(app):
+        app.state.queue_runner.stopping = True
+        store = app.state.queue
+
+        async def session():
+            status, headers, dto = await request("POST", PREFIX + "/sessions", MUTATE)
+            assert status == 201, dto
+            return dto["owner"], headers[b"set-cookie"].decode().partition(";")[0]
+
+        owner, cookie = await session()
+        _, foreign_cookie = await session()
+        # Both listing and bootstrap must expire stale browser cookies; stale proofs do not count towards enrollment.
+        stale = [await session() for _ in range(4)]
+        def expire():
+            with store.transaction():
+                store.db.executemany("UPDATE owners SET expires=0 WHERE id=?", [(item[0],) for item in stale])
+        await store.call(expire)
+        stale_cookies = "; ".join(value for _, value in stale)
+        cleared = []
+        async def observe(message):
+            if message["type"] == "http.response.start":
+                cleared.extend(value for name, value in message["headers"] if name == b"set-cookie")
+        check = {"cookie": stale_cookies}
+        assert (await request("GET", PREFIX + "/sessions", check, observe=observe))[2] == {"owners": []}
+        assert len(cleared) == 4 and all(b"Max-Age=0" in value for value in cleared)
+        cleared.clear()
+        assert (await request("POST", PREFIX + "/sessions", check | MUTATE, observe=observe))[0] == 201
+        assert len(cleared) == 5 and sum(b"Max-Age=0" in value for value in cleared) == 4
+
+        raw = cookie.split("=", 1)[1]
+        proof = proof_digest(owner, raw)
+        auth = {"cookie": cookie}
+
+        def prepare():
+            op = store.reserve(owner, proof, scope(owner), key(), 3, 1024)["id"]
+            parts = open_parts(store, op, 3)
+            for part in parts:
+                part.write(b"synthetic input for scheduler-only state test")
+            batch = store.accept(owner, proof, op, seal_parts(store, op, parts, ["one.png", "two.png", "three.wav"]))
+            for fmt in ("png", "png", "wav"):
+                claim = store.claim()
+                assert claim["kind"] == "probe" and store.claim() is None
+                store.settle(claim["id"], claim["generation"], detected={
+                    "status": "identified", "format": fmt, "characteristics": {"has_audio": True},
+                })
+            return batch
+        batch = await store.call(prepare)
+        path = scope(owner) + "/" + batch
+        code, headers, snapshot = await request("GET", path, auth)
+        assert code == 200
+        first, second, third = [job["id"] for job in snapshot["jobs"]]
+        conditional = {"if-none-match": headers[b"etag"].decode()}
+        assert (await request("GET", path, auth | conditional))[0] == 304
+        assert (await request("GET", path, {"cookie": foreign_cookie} | conditional))[0] == 404
+        _, _, preview = await request("GET", path + "/preview", auth)
+        jpg = next(option for option in preview["outputs"] if option["output"] == "jpg")
+        assert set(jpg["jobs"]) == {first, second}
+        idem = key()
+        headers = auth | MUTATE | {"idempotency-key": idem, "content-type": "application/json"}
+
+        async def schedule(values):
+            return await request("POST", path + "/schedule", headers, json.dumps(values).encode())
+
+        status, _, errors = await schedule({first: "png.to.jpg", third: "png.to.jpg"})
+        assert status == 409 and set(errors["jobs"]) == {third}
+        assert (await request("GET", path, auth | conditional))[0] == 304
+        selections = {second: "png.to.webp", first: "png.to.jpg"}
+        status, _, receipt = await schedule(selections)
+        assert status == 202 and receipt["jobs"] == [first, second]
+        assert (await request("GET", path, auth | conditional))[0] == 200
+        assert (await schedule(selections | {second: "png.to.bmp"}))[0] == 409
+        lookup = scope(owner).removesuffix("/batches") + "/operations"
+        operation = {"idempotency-key": idem, "x-operation-method": "POST",
+                     "x-operation-kind": "schedule", "x-operation-target": path}
+        assert (await request("GET", lookup, auth | operation))[2] == receipt
+        assert (await request("GET", lookup, auth | operation | {"x-operation-kind": "cancel"}))[0] == 404
+
+        def dispatch():
+            with store.transaction():
+                store.db.execute("UPDATE jobs SET policy='retired-policy' WHERE id=?", (first,))
+            claim = store.claim()
+            assert claim["id"] == second and claim["kind"] == "convert" and store.claim() is None
+            assert store.job(owner, proof, first)["failure"] == "capability_changed"
+            store.settle(second, claim["generation"], interrupted=True)
+        await store.call(dispatch)
+        assert (await schedule({first: "png.to.jpg", second: "png.to.webp"}))[2] == receipt
+        job_path = scope(owner).removesuffix("/batches") + "/jobs/" + second
+        retry_headers = auth | MUTATE | {"idempotency-key": key()}
+        retry = await request("POST", job_path + "/retry", retry_headers)
+        assert retry[0] == 202
+        assert (await request("POST", job_path + "/retry", retry_headers))[2] == retry[2]
+        assert (await request("POST", job_path + "/retry", retry_headers | {"idempotency-key": key()}))[0] == 409
+        assert (await request("POST", path + "/cancel", auth | MUTATE | {"idempotency-key": idem}))[0] == 202
+        states = [job["state"] for job in (await request("GET", path, auth))[2]["jobs"]]
+        assert states == ["failed", "cancelled", "cancelled"]
+        print("PASS scoped batch receipts, atomic mixed selection, ETags, stale cookies, missing capability and one retry")
+
+
 async def background_suite():
     from PIL import Image
 
@@ -282,6 +382,19 @@ async def background_suite():
         proceed.set()
         assert (await download)[2] == image_result
         assert not retained.exists()
+
+        path, job = await upload()
+        await state(path, 'ready')
+        assert (await request('POST', path+'/schedule', schedule))[0] == 202
+        await state(path, 'completed')
+        def expire_result():
+            with store.transaction():
+                store.db.execute("UPDATE jobs SET expires=0 WHERE id=?", (job,))
+            store.sweep()
+        await store.call(expire_result)
+        assert (await request('GET', path+'/result', auth))[0] == 410
+        assert (await request('GET', path+'/result', foreign))[0] == 404
+        await state(path, 'expired')
 
         path, job = await upload()
         await state(path, 'ready')
@@ -748,6 +861,8 @@ def migration_recovery():
             os.close(private_file(database))
             with sqlite3.connect(database) as db:
                 db.executescript(SCHEMA)
+                db.execute(JOB_TRANSITION.replace("('running','failed','cancelled','expired')",
+                                                  "('running','cancelled','expired')"))
                 db.execute(f'PRAGMA application_id={APPLICATION_ID}')
                 db.execute('PRAGMA user_version=1')
                 db.execute('INSERT INTO queue_meta VALUES(1,?,?,?)',(identity,lifetime.epoch,int(time.time())))
@@ -768,6 +883,31 @@ def migration_recovery():
     print('PASS transactional v1 migration interruption, epoch gate and owner preservation')
 
 
+def migration_v2_recovery():
+    store = QueueStore(DATA)
+    store.open(initialize=True)
+    owner, proof = credentials(store)
+    with store.transaction():
+        store.db.execute("DROP TABLE mutations")
+        store.db.execute("DROP TRIGGER job_transition")
+        store.db.execute(JOB_TRANSITION.replace("('running','failed','cancelled','expired')",
+                                                "('running','cancelled','expired')"))
+        store.db.execute("PRAGMA user_version=2")
+    store.close()
+    child("crash", "batch_migration_before_commit", "migrate")
+    require_refused()
+    with sqlite3.connect(DATA.control / 'queue.sqlite') as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert db.execute("SELECT 1 FROM sqlite_schema WHERE name='mutations'").fetchone() is None
+    approve()
+    store = QueueStore(DATA)
+    store.open(recovery=True)
+    assert store.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    store.authorize(owner, proof)
+    store.close()
+    print("PASS transactional v2 migration interruption and owner preservation")
+
+
 def init_failure():
     child("crash", "schema_before_commit", "init")
     require_refused()
@@ -783,6 +923,11 @@ if __name__ == "__main__":
             init_failure()
         elif sys.argv[1] == 'migration':
             migration_recovery()
+        elif sys.argv[1] == 'migration-v2':
+            migration_v2_recovery()
+        elif sys.argv[1] == 'batch':
+            require_container_foreground()
+            asyncio.run(batch_suite())
         elif sys.argv[1] == 'background':
             require_container_foreground()
             asyncio.run(background_suite())

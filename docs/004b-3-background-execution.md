@@ -1,6 +1,6 @@
 # Milestone 004B-3 background execution
 
-The opt-in queue identifies accepted files in the background, takes an explicitly selected direct edge, and retains the committed output for an authorized native download. It accepts individual job actions through the API. The dedicated batch interface is the next checkpoint. Default deployments continue to use the legacy converter.
+The opt-in queue identifies accepted files in the background, takes an explicitly selected direct edge, and retains the committed output for an authorized native download. It accepts individual job actions through the API. The next checkpoint implements the [batch interface and scoped scheduling](004b-4-batch-workflow.md). Default deployments continue to use the legacy converter.
 
 ## State and execution
 
