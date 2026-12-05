@@ -194,7 +194,7 @@ def exercise(image: str, mount_source=False, browser=False):
 
         healthy()
         if browser:
-            from test_queue_browser import exercise_browser
+            from queue_browser_fixture import exercise_browser
             exercise_browser(image, origin, restart, Proxy)
             return
         code,headers,data = call('POST','/api/queue/sessions',mutating)
