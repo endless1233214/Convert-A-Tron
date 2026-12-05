@@ -20,6 +20,10 @@ on:
         description: Also update the latest alias
         type: boolean
         default: false
+      qualify_queue:
+        description: Run native queue endurance and multi-gigabyte conversion checks
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -122,8 +126,17 @@ jobs:
           bash scripts/test_queue_store.sh "convert-a-tron:qualified-$ARCH" tmpfs | tee -a evidence/regression.txt
           python scripts/test_queue_https.py "convert-a-tron:qualified-$ARCH" | tee -a evidence/regression.txt
           python -m pip install --disable-pip-version-check playwright==1.64.1
-          python -m playwright install --with-deps --only-shell chromium
-          python scripts/test_queue_https.py "convert-a-tron:qualified-$ARCH" --browser | tee -a evidence/regression.txt
+          python -m playwright install --with-deps --only-shell chromium firefox webkit
+          printf '127.0.0.1 queue.example.test\n' | sudo tee -a /etc/hosts >/dev/null
+          for browser in chromium firefox webkit; do
+            python scripts/test_queue_https.py "convert-a-tron:qualified-$ARCH" --browser "$browser" | tee -a evidence/regression.txt
+          done
+          export CONVERT_A_TRON_IMAGE='loopback.invalid/convert-a-tron@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff'
+          export QUEUE_ORIGIN='https://queue.example.test' QUEUE_TRUSTED_PROXIES='172.30.0.2' QUEUE_PROXY_NETWORK='queue-qualification'
+          export QUEUE_CONTROL_MOUNT=/mnt/queue-control QUEUE_DATA_MOUNT=/mnt/queue-data QUEUE_WORKSPACE_MOUNT=/mnt/queue-workspace
+          for profile in packaging/deploy/compose.*.yml; do
+            docker compose -f "$profile" config --quiet
+          done
           sh scripts/test_rollback.sh "convert-a-tron:qualified-$ARCH" "$ARCH" | tee -a evidence/regression.txt
           sh scripts/test_resource_budget.sh "convert-a-tron:qualified-$ARCH" | tee evidence/resource.json
           sed 's/^/Resource benchmark: /' evidence/resource.json >> evidence/regression.txt
@@ -272,9 +285,79 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+  queue-workloads:
+    name: Queue ${{ matrix.scenario }} on Linux ${{ matrix.arch }}
+    needs: qualify
+    if: >-
+      (github.event_name == 'pull_request' && github.head_ref == 'codex/milestone-004b-5-final-qualification') ||
+      (github.event_name == 'workflow_dispatch' && (inputs.qualify_queue || inputs.publish))
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            scenario: endurance
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            scenario: endurance
+          - arch: amd64
+            runner: ubuntu-24.04
+            scenario: large
+    env:
+      ARCH: ${{ matrix.arch }}
+      SCENARIO: ${{ matrix.scenario }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.14"
+      - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5
+        with:
+          daemon-config: '{"features":{"containerd-snapshotter":true}}'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: candidate-*
+          path: candidates
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: qualification-*
+          path: reports
+          digest-mismatch: error
+      - name: Load the digest-bound candidate
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check -r requirements-dev.txt
+          python scripts/oci_release.py assemble candidates "$RUNNER_TEMP/queue-layout" "$(git rev-parse HEAD)" --reports reports
+          docker load --input "candidates/candidate-$ARCH/candidate.oci.tar"
+          expected=$(jq -er .image_digest "reports/qualification-$ARCH/qualification.json")
+          test "$expected" = "$(docker image inspect --format '{{.Descriptor.Digest}}' "convert-a-tron:qualified-$ARCH")"
+          printf 'Queue workload candidate: `%s`\n' "$expected" >> "$GITHUB_STEP_SUMMARY"
+      - name: Measure the retained queue on capped ext4
+        run: |
+          set -euo pipefail
+          python -m scripts.qualify_queue "convert-a-tron:qualified-$ARCH" "$SCENARIO" | tee queue-workload.json
+          if [[ "$SCENARIO" == endurance ]]; then
+            jq -e '.duration_seconds >= 1800 and .conversions >= 40 and (.remaining_charges | length == 0)' queue-workload.json >/dev/null
+          else
+            jq -e '.input_bytes > 2147483648 and .output_bytes > 2147483648 and (.final.charges | length == 0)' queue-workload.json >/dev/null
+          fi
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: queue-${{ matrix.scenario }}-${{ matrix.arch }}
+          path: queue-workload.json
+          retention-days: 30
+
   publish:
     name: Publish already-qualified manifests
-    needs: [qualify, rehearse]
+    needs: [qualify, rehearse, queue-workloads]
     if: >-
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
@@ -282,7 +365,8 @@ jobs:
       github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner &&
       needs.qualify.result == 'success' &&
-      needs.rehearse.result == 'success'
+      needs.rehearse.result == 'success' &&
+      needs.queue-workloads.result == 'success'
     runs-on: ubuntu-24.04
     environment: ghcr-release
     concurrency:

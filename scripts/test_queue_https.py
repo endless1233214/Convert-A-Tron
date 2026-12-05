@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import argparse
 import http.client
 import json
 import ssl
@@ -28,11 +29,16 @@ class Proxy(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     upstream = 0
     host = ''
+    max_request = MAX_REQUEST
 
     drop_schedule = False
     dropped_schedule = threading.Event()
     break_upload = False
     interrupted_upload = threading.Event()
+    drop_intake = False
+    blocked_intake_lookups = 0
+    lost_intake = None
+    conditional_read = threading.Event()
     last_upload_length = 0
 
     def handle(self):
@@ -42,11 +48,11 @@ class Proxy(BaseHTTPRequestHandler):
     def relay(self):
         cls = type(self)
         length = int(self.headers.get('Content-Length', '0'))
-        if length > MAX_REQUEST:
+        if length > cls.max_request:
             self.close_connection = True
             # Discard a bounded near-limit request so closing the TLS connection
             # after the error response cannot reset a browser still sending bytes.
-            if length <= MAX_REQUEST + 16 * 1024:
+            if length <= cls.max_request + 16 * 1024:
                 self.connection.settimeout(5)
                 remaining = length
                 while remaining:
@@ -64,6 +70,13 @@ class Proxy(BaseHTTPRequestHandler):
         intake = self.command == 'POST' and self.path.endswith('/batches')
         if intake:
             cls.last_upload_length = length
+        if (self.path.endswith('/operations') and self.headers.get('X-Operation-Kind') == 'intake'
+                and cls.blocked_intake_lookups):
+            cls.blocked_intake_lookups -= 1
+            self.send_response(503)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
         break_upload = intake and cls.break_upload
         cls.break_upload = cls.break_upload and not break_upload
         conn = http.client.HTTPConnection('127.0.0.1', self.upstream, timeout=20)
@@ -85,10 +98,17 @@ class Proxy(BaseHTTPRequestHandler):
                 'Host': self.host, 'X-Forwarded-Host': self.host, 'X-Forwarded-Proto': 'https',
             })
             response = conn.getresponse()
-            if (cls.drop_schedule and self.command == 'POST' and self.path.endswith('/schedule')
-                    and response.status == 202):
-                cls.drop_schedule = False
-                cls.dropped_schedule.set()
+            if response.status == 304 and self.headers.get('If-None-Match'):
+                cls.conditional_read.set()
+            drop_schedule = cls.drop_schedule and self.command == 'POST' and self.path.endswith('/schedule')
+            if response.status == 202 and (drop_schedule or (intake and cls.drop_intake)):
+                if drop_schedule:
+                    cls.drop_schedule = False
+                    cls.dropped_schedule.set()
+                else:
+                    cls.drop_intake = False
+                    cls.lost_intake = json.loads(response.read())['batch']
+                    cls.blocked_intake_lookups = 4
                 # The upstream accepted the request. Only its response is lost at the proxy.
                 self.send_response(502)
                 self.send_header('Content-Length', '0')
@@ -129,7 +149,9 @@ def persistent_tmpfs(image, token, stack, sizes):
     return flags
 
 
-def exercise(image: str, mount_source=False, browser=False):
+def exercise(image: str, mount_source=False, browser=None, *, workload=None,
+             disk_mounts=None, sizes=(('CONTROL', 96), ('DATA', 96), ('WORKSPACE', 16)),
+             request_mb=2, upload_mb=1, extra_env=None):
     temp = tempfile.TemporaryDirectory(prefix='cat-queue-https-')
     root = Path(temp.name)
     token = f'cat-queue-https-{uuid.uuid4().hex[:12]}'
@@ -138,6 +160,7 @@ def exercise(image: str, mount_source=False, browser=False):
                     '-subj','/CN=queue.example.test','-addext','subjectAltName=IP:127.0.0.1,DNS:queue.example.test',
                     '-keyout',str(key),'-out',str(cert)], check=True, capture_output=True, timeout=20)
     server = ThreadingHTTPServer(('127.0.0.1', 0), Proxy)
+    Proxy.max_request = request_mb * 1024 * 1024
     proxy_host = f'queue.example.test:{server.server_port}'
     origin = f'https://{proxy_host}'
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -151,17 +174,23 @@ def exercise(image: str, mount_source=False, browser=False):
         command = ['run','--detach','--name',token,'--pull=never','--network',token,
                    '--publish','127.0.0.1::8080','--read-only','--cap-drop=ALL','--pids-limit=64',
                    '--security-opt=no-new-privileges','--memory=768m']
-        sizes = (('CONTROL', 96), ('DATA', 96), ('WORKSPACE', 16))
-        if browser:
+        if disk_mounts:
+            for role, path in disk_mounts.items():
+                command += ['--mount', f'type=bind,src={path},dst=/queue-{role.lower()}']
+        elif browser:
             command.extend(persistent_tmpfs(image, token, mounts, sizes))
         for role, size in sizes:
             path = '/queue-' + role.lower()
-            if not browser:
+            if not browser and not disk_mounts:
                 command += ['--tmpfs', f'{path}:size={size}m,nr_inodes=384,uid=568,gid=568,mode=0700']
             command += ['--env', f'QUEUE_{role}_DIR={path}', '--env', f'QUEUE_{role}_LIMIT_MB={size}']
-        command += ['--env', 'QUEUE_WORKSPACE_INODES=512', '--env', 'QUEUE_MODE=tmpfs',
+        command += ['--env', 'QUEUE_WORKSPACE_INODES=512', '--env',
+                    f'QUEUE_MODE={"disk" if disk_mounts else "tmpfs"}',
                     '--env', f'QUEUE_ORIGIN={origin}', '--env', f'QUEUE_TRUSTED_PROXIES={gateway}',
-                    '--env', 'QUEUE_LISTEN_HOST=0.0.0.0', '--env', 'MAX_REQUEST_MB=2', '--env', 'MAX_UPLOAD_MB=1']
+                    '--env', 'QUEUE_LISTEN_HOST=0.0.0.0', '--env', f'MAX_REQUEST_MB={request_mb}',
+                    '--env', f'MAX_UPLOAD_MB={upload_mb}']
+        for key, value in (extra_env or {}).items():
+            command += ['--env', f'{key}={value}']
         if mount_source:
             command += ['--mount', f'type=bind,src={ROOT / "app"},dst=/app/app,readonly']
 
@@ -176,8 +205,11 @@ def exercise(image: str, mount_source=False, browser=False):
         thread.start()
         client_tls = ssl.create_default_context(cafile=str(cert))
         mutating = {'Origin': origin, 'X-Queue-Request':'1'}
+        def connect():
+            return http.client.HTTPSConnection('127.0.0.1', server.server_port, context=client_tls, timeout=30)
+
         def call(method,path,headers=None,body=None):
-            conn = http.client.HTTPSConnection('127.0.0.1',server.server_port,context=client_tls,timeout=10)
+            conn = connect()
             try:
                 conn.request(method,path,body=body,headers={'Host':proxy_host} | (headers or {}))
                 response = conn.getresponse()
@@ -203,9 +235,12 @@ def exercise(image: str, mount_source=False, browser=False):
             healthy()
 
         healthy()
+        if workload:
+            workload(token, proxy_host, mutating, connect, call, restart)
+            return
         if browser:
             from queue_browser_fixture import exercise_browser
-            exercise_browser(image, origin, restart, Proxy)
+            exercise_browser(image, origin, restart, Proxy, browser)
             return
         code,headers,data = call('POST','/api/queue/sessions',mutating)
         assert code == 201,(code,data)
@@ -240,7 +275,7 @@ def exercise(image: str, mount_source=False, browser=False):
         assert call('GET',job+'/result')[0] == 404
         print('PASS real HTTPS reverse proxy, cookie ownership and retained attachment stream')
     except BaseException:
-        with suppress(RuntimeError):
+        with suppress(RuntimeError, subprocess.SubprocessError):
             print(docker('logs', token), file=sys.stderr)
         raise
     finally:
@@ -254,5 +289,10 @@ def exercise(image: str, mount_source=False, browser=False):
         temp.cleanup()
 
 
-if __name__=='__main__':
-    exercise(sys.argv[1], '--mount-current-source' in sys.argv[2:], '--browser' in sys.argv[2:])
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('image')
+    parser.add_argument('--mount-current-source', action='store_true')
+    parser.add_argument('--browser', nargs='?', const='chromium', choices=('chromium', 'firefox', 'webkit'))
+    args = parser.parse_args()
+    exercise(args.image, args.mount_current_source, args.browser)

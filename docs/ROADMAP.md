@@ -33,9 +33,9 @@ Use independently bounded upload admission, staged storage and worker scheduling
 
 Design restart-safe authorized job records, fair scheduling, bounded batch fan-out, progress and cancellation on top of the storage and sandbox primitives. Reuse existing direct edges rather than introducing automatic chaining. Evaluate descendant reaping across service failure and fault recovery on the deployment target before making long-running jobs persistent. The [queue architecture decision record](004b-queue-architecture.md) is the proposed design checkpoint, with [API and scheduling](004b-queue-api-and-limits.md) and [implementation and qualification](004b-queue-qualification.md).
 
-004B-3 adds supervised single-workspace identification, direct conversion and retained downloads. 004B-4 adds the [batch API and browser workflow](004b-4-batch-workflow.md). The [development handoff](HANDOFF.md) tracks 004B-5. Actual TrueNAS and Dockge lifecycle, multi-gigabyte conversion and streaming, long ARM64 endurance, and final main-revision release qualification remain open. [004B-3 checkpoint](004b-3-background-execution.md)
+004B-3 adds supervised single-workspace identification, direct conversion and retained downloads. 004B-4 adds the [batch API and browser workflow](004b-4-batch-workflow.md). The [004B-5 readiness matrix](004b-5-final-qualification.md) records the evidence and outstanding deployment and release decisions. [Development handoff](HANDOFF.md) · [004B-3 checkpoint](004b-3-background-execution.md)
 
-## Later · Capability expansion
+## Milestone 005 · Major conversion format expansion
 
 - Expand the verified images, audio, video, Office documents, and PDF matrix incrementally. Then evaluate e-books, archives, 3D models, structured data, fonts, and geospatial formats based on clear use cases.
 - Review each new engine's dependencies, licensing, network and filesystem access, supported platforms, limits, and failure modes. Require representative benign fixtures and regression tests before promoting a capability to verified.

@@ -1,0 +1,24 @@
+services:
+  convert-a-tron:
+    image: "${CONVERT_A_TRON_IMAGE:?Provide an approved immutable image reference}"
+    restart: unless-stopped
+    ports:
+      - "${CONVERT_A_TRON_BIND:-127.0.0.1}:${CONVERT_A_TRON_PORT:-8080}:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    mem_limit: 2g
+    environment:
+      SCRATCH_MODE: tmpfs
+      MAX_UPLOAD_MB: "64"
+      MAX_REQUEST_MB: "72"
+      MAX_OUTPUT_MB: "128"
+      MAX_CONCURRENT_JOBS: "1"
+      MAX_UPLOAD_REQUESTS: "1"
+      MAX_STAGED_UPLOADS: "1"
+      MAX_STAGED_MB: "64"
+      REQUIRE_WORKER_ISOLATION: "1"
+    tmpfs:
+      - /data:size=640m,uid=568,gid=568,mode=0700
+      - /tmp:size=96m,mode=1777

@@ -304,9 +304,12 @@ class QueueStore:
         if row is None or not hmac.compare_digest(row["digest"], proof):
             raise QueueError(404, "Queue record unavailable")
 
-    def control_headroom(self) -> None:
+    def has_control_headroom(self) -> bool:
         state = os.statvfs(self.mounts.control)
-        if state.f_bavail * state.f_frsize < 2 * DB_PAGES * PAGE_SIZE + 4 * MIB or state.f_favail < 16:
+        return state.f_bavail * state.f_frsize >= 2 * DB_PAGES * PAGE_SIZE + 4 * MIB and state.f_favail >= 16
+
+    def control_headroom(self) -> None:
+        if not self.has_control_headroom():
             raise QueueError(507, "Queue control storage is at capacity")
 
     def browser_sessions(self, credentials: dict[str, bytes]) -> tuple[list[str], list[str]]:
@@ -508,7 +511,17 @@ class QueueStore:
             AND operation=? AND target=? AND key=? AND expires>?""", (owner, *scope, key, self.now())).fetchone()
 
     def mutate(self, owner: str, proof: bytes, scope: tuple[str, str, str], key: str,
-               payload, action) -> dict:
+               payload, action, *, releasing: bool = False) -> dict:
+        try:
+            return self._record_mutation(owner, proof, scope, key, payload, action, releasing=releasing)
+        except sqlite3.Error as exc:
+            if not releasing or getattr(exc, 'sqlite_errorcode', None) != sqlite3.SQLITE_FULL:
+                raise
+            # The failed transaction has rolled back. The release can still fit in existing pages.
+            with self.transaction():
+                return action()
+
+    def _record_mutation(self, owner, proof, scope, key, payload, action, *, releasing):
         fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
         with self.transaction():
             self.authorize(owner, proof)
@@ -517,13 +530,19 @@ class QueueStore:
                 if row['fingerprint'] != fingerprint:
                     raise QueueError(409, 'Idempotency key belongs to a different request')
                 return json.loads(row['receipt'])
-            self.control_headroom()
+            if not self.has_control_headroom():
+                if releasing:
+                    return action()
+                raise QueueError(507, 'Queue control storage is at capacity')
             now = self.now()
-            self.db.execute('DELETE FROM mutations WHERE expires<=?', (now,))
-            total, owned = self.db.execute('SELECT count(*),sum(owner=?) FROM mutations', (owner,)).fetchone()
+            total, owned = self.db.execute(
+                'SELECT count(*),sum(owner=?) FROM mutations WHERE expires>?', (owner, now)).fetchone()
             if total >= MAX_MUTATIONS or (owned or 0) >= MAX_OWNER_MUTATIONS:
+                if releasing:
+                    return action()
                 raise QueueError(429, 'Queue mutation records are at capacity')
             receipt = action()
+            self.db.execute('DELETE FROM mutations WHERE expires<=?', (now,))
             self.db.execute('INSERT INTO mutations VALUES(?,?,?,?,?,?,?,?)',
                             (owner, *scope, key, fingerprint, json.dumps(receipt), now + MUTATION_TTL))
         return receipt
@@ -629,7 +648,7 @@ class QueueStore:
                 apply()
         else:
             scope = ("POST", "cancel", f"/api/queue/owners/{owner}/jobs/{job}")
-            self.mutate(owner, proof, scope, key, None, apply)
+            self.mutate(owner, proof, scope, key, None, apply, releasing=True)
         self.fault('cancellation_committed')
         self.cleanup()
 
@@ -640,7 +659,7 @@ class QueueStore:
             return {"status": "accepted", "batch": batch}
 
         scope = ("POST", "cancel", f"/api/queue/owners/{owner}/batches/{batch}")
-        receipt = self.mutate(owner, proof, scope, key, None, apply)
+        receipt = self.mutate(owner, proof, scope, key, None, apply, releasing=True)
         self.fault('cancellation_committed')
         self.cleanup()
         return receipt
@@ -659,7 +678,7 @@ class QueueStore:
                 apply()
         else:
             scope = ("DELETE", "result", f"/api/queue/owners/{owner}/jobs/{job}")
-            self.mutate(owner, proof, scope, key, None, apply)
+            self.mutate(owner, proof, scope, key, None, apply, releasing=True)
         self.cleanup()
 
     def revoke(self, owner: str, proof: bytes) -> None:

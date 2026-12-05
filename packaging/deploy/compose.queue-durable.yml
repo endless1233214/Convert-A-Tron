@@ -1,0 +1,51 @@
+services:
+  convert-a-tron:
+    image: "${CONVERT_A_TRON_IMAGE:?Provide an approved immutable image reference}"
+    command: [python, -m, app.queue_entry]
+    restart: "no"
+    stop_grace_period: 25s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    mem_limit: 2g
+    networks: [queue-proxy]
+    environment:
+      QUEUE_MODE: disk
+      QUEUE_INITIALIZE: "${QUEUE_INITIALIZE:-0}"
+      QUEUE_RECOVER: "${QUEUE_RECOVER:-0}"
+      QUEUE_LISTEN_HOST: 0.0.0.0
+      QUEUE_ORIGIN: "${QUEUE_ORIGIN:?Provide the dedicated HTTPS origin}"
+      QUEUE_TRUSTED_PROXIES: "${QUEUE_TRUSTED_PROXIES:?Provide the immediate proxy address}"
+      QUEUE_CONTROL_DIR: /queue-control
+      QUEUE_DATA_DIR: /queue-data
+      QUEUE_WORKSPACE_DIR: /queue-workspace
+      QUEUE_CONTROL_LIMIT_MB: "${QUEUE_CONTROL_LIMIT_MB:-96}"
+      QUEUE_DATA_LIMIT_MB: "${QUEUE_DATA_LIMIT_MB:-384}"
+      QUEUE_WORKSPACE_LIMIT_MB: "${QUEUE_WORKSPACE_LIMIT_MB:-192}"
+      QUEUE_WORKSPACE_INODES: "${QUEUE_WORKSPACE_INODES:-512}"
+      MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-48}"
+      MAX_REQUEST_MB: "${MAX_REQUEST_MB:-56}"
+      MAX_OUTPUT_MB: "${MAX_OUTPUT_MB:-56}"
+    tmpfs:
+      - /tmp:size=96m,mode=1777
+    volumes:
+      - type: bind
+        source: "${QUEUE_CONTROL_MOUNT:?Provide a dedicated capped ext4 filesystem root}"
+        target: /queue-control
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${QUEUE_DATA_MOUNT:?Provide a separate capped ext4 filesystem root}"
+        target: /queue-data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${QUEUE_WORKSPACE_MOUNT:?Provide a separate capped ext4 filesystem root}"
+        target: /queue-workspace
+        bind:
+          create_host_path: false
+networks:
+  queue-proxy:
+    external: true
+    name: "${QUEUE_PROXY_NETWORK:?Provide the operator-managed proxy network}"
