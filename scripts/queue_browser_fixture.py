@@ -1,4 +1,4 @@
-"""Chromium end-to-end checks against the exact candidate and disposable TLS proxy."""
+"""Playwright end-to-end checks against the exact candidate and disposable TLS proxy."""
 from __future__ import annotations
 
 import io
@@ -36,14 +36,15 @@ def long_video(image):
     return {'name': 'progress.mkv', 'mimeType': 'video/x-matroska', 'buffer': data}
 
 
-def exercise_browser(image, origin, restart, proxy):
+def exercise_browser(image, origin, restart, proxy, engine):
     media = long_video(image)
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(args=[
-            '--no-proxy-server', '--host-resolver-rules=MAP queue.example.test 127.0.0.1',
-        ])
+        launch = {'args': ['--no-proxy-server', '--host-resolver-rules=MAP queue.example.test 127.0.0.1']}
+        browser = getattr(playwright, engine).launch(**(launch if engine == 'chromium' else {}))
         context = browser.new_context(ignore_https_errors=True, accept_downloads=True)
         page = context.new_page()
+        javascript_errors = []
+        page.on('pageerror', lambda error: javascript_errors.append(str(error)))
         page.set_default_timeout(12000)
         page.goto(origin)
         expect(page.get_by_role('heading', name='Add files')).to_be_visible()
@@ -51,6 +52,7 @@ def exercise_browser(image, origin, restart, proxy):
 
         def upload(files):
             page.locator('#batch-files').set_input_files(files)
+            expect(page.locator('#batch-submit')).to_be_enabled()
             with page.expect_response(lambda response: response.request.method == 'POST'
                                       and response.url.endswith('/batches')) as response:
                 page.get_by_role('button', name='Upload and identify').click()
@@ -88,11 +90,13 @@ def exercise_browser(image, origin, restart, proxy):
         expect(row('tone.wav')).to_contain_text('pcm_s16le')
 
         # Another tab has the same authorized history. A different browser context cannot reuse a public selector.
+        proxy.conditional_read.clear()
         tab = context.new_page()
         tab.goto(origin)
         state('first.png', 'Choose an output', tab)
-        tab.wait_for_event('response', predicate=lambda res: res.url == batch_url and res.status == 304,
-                           timeout=16000)
+        tab.bring_to_front()
+        assert proxy.conditional_read.wait(35), 'No conditional batch poll reached the HTTPS upstream'
+        page.bring_to_front()
         anonymous = browser.new_context(ignore_https_errors=True)
         outsider = anonymous.new_page()
         outsider.goto(origin)
@@ -161,6 +165,21 @@ def exercise_browser(image, origin, restart, proxy):
         expect(page.locator('#batch-feedback')).to_contain_text(re.compile('upload was interrupted|upload could not be confirmed', re.I))
         expect(page.locator('#batch-history')).not_to_contain_text('interrupted-upload.bin')
 
+        proxy.drop_intake = True
+        intake_posts = []
+        page.on('request', lambda req: intake_posts.append(req.url)
+                if req.method == 'POST' and req.url.endswith('/batches') else None)
+        page.locator('#batch-files').set_input_files([image_file('ack.png', 'PNG', 'green')])
+        page.get_by_role('button', name='Upload and identify').click()
+        expect(page.locator('#batch-feedback')).to_contain_text('could not be confirmed')
+        assert proxy.lost_intake
+        page.get_by_role('button', name='Upload and identify').click()
+        state('ack.png', 'Choose an output')
+        assert len(intake_posts) == 1
+        expect(page.locator(f'[data-batch="{proxy.lost_intake}"]')).to_have_count(1)
+        page.get_by_role('button', name='Cancel file ack.png').click()
+        state('ack.png', 'Cancelled')
+
         # Drive a real conversion through graceful teardown and recover its interrupted attempt on the same store.
         upload([media])
         state('progress.mkv', 'Choose an output')
@@ -179,16 +198,15 @@ def exercise_browser(image, origin, restart, proxy):
         expect(row('progress.mkv').get_by_role('link')).to_have_count(0)
 
         # Four stale HTTP-only cookies previously blocked enrollment indefinitely.
-        hostname = 'queue.example.test'
         anonymous.add_cookies([
-            {'name': '__Host-catq-' + uuid.uuid4().hex, 'value': secrets.token_urlsafe(32), 'domain': hostname,
-             'path': '/', 'httpOnly': True, 'sameSite': 'Strict', 'secure': True}
+            {'name': '__Host-catq-' + uuid.uuid4().hex, 'value': secrets.token_urlsafe(32), 'url': origin + '/',
+             'httpOnly': True, 'sameSite': 'Strict', 'secure': True}
             for _ in range(4)
         ])
         outsider.reload()
         expect(outsider.locator('#history-empty')).to_be_visible()
         assert outsider.evaluate("() => fetch('/api/queue/sessions').then(r => r.ok)")
-        assert not anonymous.cookies()
+        assert not anonymous.cookies(origin)
         drop = outsider.evaluate_handle("""() => {
             const data = new DataTransfer();
             data.items.add(new File(['unknown'], 'dropped.bin'));
@@ -202,7 +220,9 @@ def exercise_browser(image, origin, restart, proxy):
         assert outsider.evaluate('localStorage.length + sessionStorage.length') == 0
         outsider.set_viewport_size({'width': 390, 'height': 840})
         assert outsider.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        assert not javascript_errors, javascript_errors
         browser.close()
 
-    print('PASS Chromium HTTPS mixed batches, upload framing and limits, interruption, lost response, ownership, '
-          'reload, progress, cancellation, retry, stale sessions and native downloads', flush=True)
+    print(f'PASS {engine} {browser.version} HTTPS mixed batches, upload framing and limits, interruption, lost '
+          'intake and schedule acknowledgements, ownership, reload, progress, cancellation, retry, stale sessions '
+          'and native downloads', flush=True)

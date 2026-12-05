@@ -23,6 +23,7 @@ from app.queue_storage import DB_PAGES, MIB, QueueMounts, sync_directory, sync_j
 from app.queue_runner import QueueRunner
 from app.queue_publication import copy_candidate
 from app.queue_store import APPLICATION_ID, JOB_TRANSITION, SCHEMA, SCHEMA_VERSION, QueueError, QueueStore, proof_digest
+from app.queue_store import MAX_MUTATIONS, MAX_OWNER_MUTATIONS, MUTATION_TTL
 from app.recovery_fence import Lifetime
 from app.supervision import Attempt, Outcome, require_container_foreground
 
@@ -43,6 +44,15 @@ def scope(owner):
 
 def key():
     return uuid.uuid4().hex
+
+
+def fill_mutation_receipts(store, owner, count):
+    with store.transaction():
+        for _ in range(count):
+            store.db.execute("INSERT INTO mutations VALUES(?,?,?,?,?,?,?,?)", (
+                owner, 'POST', 'schedule', scope(owner), key(), '0' * 64, '{}',
+                store.now() + MUTATION_TTL,
+            ))
 
 
 def approve():
@@ -296,10 +306,19 @@ async def batch_suite():
         assert retry[0] == 202
         assert (await request("POST", job_path + "/retry", retry_headers))[2] == retry[2]
         assert (await request("POST", job_path + "/retry", retry_headers | {"idempotency-key": key()}))[0] == 409
-        assert (await request("POST", path + "/cancel", auth | MUTATE | {"idempotency-key": idem}))[0] == 202
+        await store.call(fill_mutation_receipts, store, owner, MAX_OWNER_MUTATIONS - 2)
+        assert (await request("POST", path + "/schedule", headers | {"idempotency-key": key()},
+                              json.dumps(selections).encode()))[0] == 429
+        release_headers = auth | MUTATE | {"idempotency-key": idem}
+        assert (await request("POST", path + "/cancel", release_headers | {"cookie": foreign_cookie}))[0] == 404
+        cancellations = await asyncio.gather(*(
+            request("POST", path + "/cancel", release_headers) for _ in range(4)))
+        assert all(code == 202 and dto == cancellations[0][2] for code, _, dto in cancellations)
         states = [job["state"] for job in (await request("GET", path, auth))[2]["jobs"]]
         assert states == ["failed", "cancelled", "cancelled"]
-        print("PASS scoped batch receipts, atomic mixed selection, ETags, stale cookies, missing capability and one retry")
+        assert (await request("GET", lookup, auth | operation | {"x-operation-kind": "cancel"}))[0] == 404
+        assert (await request("GET", lookup, auth | operation))[2] == receipt
+        print("PASS scoped batch receipts, atomic selection, ETags, stale sessions, one retry and concurrent quota-limited cancellation")
 
 
 async def background_suite():
@@ -377,11 +396,26 @@ async def background_suite():
                 await proceed.wait()
         download = asyncio.create_task(request('GET', route, auth, raw=True, observe=hold_send))
         await asyncio.wait_for(opened.wait(), 4)
-        assert (await request('DELETE', route, mutation))[0] == 204
+        for _ in range(MAX_MUTATIONS // MAX_OWNER_MUTATIONS):
+            receipt_owner, _ = await store.call(credentials, store)
+            await store.call(fill_mutation_receipts, store, receipt_owner, MAX_OWNER_MUTATIONS)
+        data_pressure = DATA.data / 'deletion-pressure'
+        try:
+            with data_pressure.open('xb') as stream:
+                free = os.statvfs(DATA.data)
+                os.posix_fallocate(stream.fileno(), 0, free.f_bavail * free.f_frsize - MIB)
+            assert (await request('DELETE', route, foreign | MUTATE | {'idempotency-key': key()}))[0] == 404
+            deletions = await asyncio.gather(*(
+                request('DELETE', route, mutation | {'idempotency-key': key()}) for _ in range(4)))
+            assert all(code == 204 for code, _, _ in deletions)
+        finally:
+            data_pressure.unlink(missing_ok=True)
         assert retained.exists() and (await request('GET', route, auth))[0] == 404
         proceed.set()
         assert (await download)[2] == image_result
         assert not retained.exists()
+        assert await store.call(lambda: store.db.execute("SELECT count(*) FROM mutations").fetchone()[0]) == MAX_MUTATIONS
+        await store.call(lambda: store.db.execute("DELETE FROM mutations"))
 
         path, job = await upload()
         await state(path, 'ready')
@@ -406,8 +440,16 @@ async def background_suite():
         store.fault = pause
         assert (await request('POST', path+'/schedule', schedule))[0] == 202
         assert await asyncio.to_thread(reached.wait, 5)
-        assert (await request('POST', path+'/cancel', mutation))[0] == 204
-        allow.set()
+        control_pressure = DATA.control / 'cancellation-pressure'
+        try:
+            with control_pressure.open('xb') as stream:
+                free = os.statvfs(DATA.control)
+                os.posix_fallocate(stream.fileno(), 0, free.f_bavail * free.f_frsize - 4 * MIB)
+            assert (await request('POST', PREFIX + '/sessions', MUTATE))[0] == 507
+            assert (await request('POST', path+'/cancel', mutation | {'idempotency-key': key()}))[0] == 204
+        finally:
+            control_pressure.unlink(missing_ok=True)
+            allow.set()
         await state(path, 'cancelled')
         assert (await request('GET', path+'/result', auth))[0] == 404
         store.fault = lambda _: None
@@ -421,6 +463,26 @@ async def background_suite():
                 raise OSError('synthetic disconnect')
         assert (await request('GET', path+'/result', auth, raw=True, observe=broken))[0] == 200
         assert await store.call(lambda: not store.pins)
+        page_cap_path, page_cap_job = await upload()
+        await state(page_cap_path, 'ready')
+        def cap_receipt_growth():
+            with store.transaction():
+                store.db.execute("CREATE TABLE mutation_pressure (value BLOB)")
+                store.db.execute("""CREATE TRIGGER grow_mutation AFTER INSERT ON mutations BEGIN
+                    INSERT INTO mutation_pressure VALUES(zeroblob(1048576)); END""")
+            pages = store.db.execute("PRAGMA page_count").fetchone()[0]
+            store.db.execute(f"PRAGMA max_page_count={pages + 8}")
+
+        await store.call(cap_receipt_growth)
+        release = mutation | {'idempotency-key': key()}
+        assert (await request('POST', page_cap_path+'/schedule', schedule | {'idempotency-key': key()}))[0] == 507
+        await state(page_cap_path, 'ready')
+        assert (await request('POST', page_cap_path+'/cancel', release))[0] == 204
+        assert (await request('POST', page_cap_path+'/cancel', release))[0] == 204
+        await state(page_cap_path, 'cancelled')
+        assert await store.call(lambda: not store.db.execute(
+            "SELECT 1 FROM storage_entries WHERE job=?", (page_cap_job,)).fetchone())
+        assert await store.call(lambda: store.db.execute("SELECT count(*) FROM mutations").fetchone()[0]) == 0
         opened.clear()
         proceed.clear()
         stream = asyncio.create_task(request('GET', path+'/result', auth, raw=True, observe=hold_send))
@@ -428,7 +490,7 @@ async def background_suite():
         assert (await request('DELETE', f'{PREFIX}/owners/{owner}', mutation))[0] == 204
         assert (await asyncio.wait_for(stream, 3))[2] == b''
         assert await store.call(lambda: not store.pins)
-        print('PASS background identification, scheduling, retained integrity, native stream, cancellation and revocation races')
+        print('PASS background execution, release races, full global receipt and SQLite page quotas, data and control pressure')
 
 
 def crash_pixels(store, owner, proof):

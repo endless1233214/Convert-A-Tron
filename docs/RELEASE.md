@@ -1,6 +1,6 @@
 # Release qualification
 
-Use draft PR #1 for Milestone 001 qualification. Reviewers should verify the signed-off source commit, both architecture manifests, the matching scan and SBOMs, and the operator-facing smoke results.
+Review the signed-off source commit, both architecture manifests, matching scans and SBOMs, and operator-facing smoke results. The [004B-5 readiness matrix](004b-5-final-qualification.md) tracks the queue candidate. Draft PR #1 retains Milestone 001 evidence.
 
 ## Candidate workflow
 
@@ -14,7 +14,18 @@ The Docker rollback test runs the Dockge Compose definition with a temporary vol
 
 The gate requires both jobs to succeed and requires an Ubuntu and Python scan result for each candidate config digest. HIGH and CRITICAL findings block release, including findings with no available fix. Tests, evidence generation, and artifact identity checks also fail closed. GitHub Actions saves scan, build, package, and test evidence as `qualification-amd64` and `qualification-arm64`; installable candidate archives are retained only after a successful gate. Review the report at the revision that was actually scanned.
 
-PR, scheduled, and main-branch push events qualify and rehearse only. An approved GHCR publication requires a manual run on the **final `main` revision** from the repository owner, an explicit publish selection and version, and success on both architectures. Configure a required reviewer on the `ghcr-release` GitHub environment where the repository plan supports it. Keep release credentials and environment settings under owner control. The final revision must produce its own qualification and digests. Archived Milestone 001 artifacts are evidence for that baseline.
+PR, scheduled, and main-branch push events qualify and rehearse only. A forthcoming queue release needs successful native AMD64 and ARM64 qualification and endurance, the AMD64 multi-gigabyte workload, and both isolated registry rehearsals. An approved GHCR publication requires a manual run on the **final `main` revision** from the repository owner and an explicit publish selection and version. A qualification-only dispatch can select `qualify_queue` and leave `publish` off. Configure a required reviewer on the `ghcr-release` GitHub environment where the repository plan supports it. Keep release credentials and environment settings under owner control. The final revision must produce its own qualification and digests.
+
+## Proposed release notes and version
+
+`v0.4.0` is the proposed first minor version for the opt-in queue. Choose and approve the immutable tag after the final source revision and candidate index are known.
+
+- Added a dedicated HTTPS batch interface with content-based identification, explicit direct-conversion selections, progress, cancellation, one authorized retry after interruption, and retained downloads.
+- Preserved the lightweight converter and all 123 direct conversion pairs. Queue deployments retain one active workspace and require worker isolation.
+- Cancellation and deletion remain available when mutation receipt quotas are saturated, provided SQLite can commit the release. A retry of an upload with an uncertain acknowledgement preserves its original key for the same selection in the open page.
+- Durable starts require independent capped ext4 filesystems and operator-mediated dirty recovery. The profile and lifecycle instructions describe deployment prerequisites and the storage and appliance configurations awaiting qualification.
+
+Install and roll back with the [profile and lifecycle procedures](DEPLOYMENT.md). Preserve a consistent offline copy of compatible metadata and retained files when rollback requires it.
 
 The publication job re-verifies candidate hashes and compares the evidence to separately retained, immutable artifacts from the same run. It transfers the existing manifests as one OCI index without rebuilding. Both the version and commit tags are checked before any write and immediately before each copy. An identical digest is a no-op. Any different digest on either immutable tag stops release. A lookup that fails due to authentication, connectivity, or other unexpected conditions also stops release. The optional `latest` update requires a separate owner selection and follows the immutable tags.
 

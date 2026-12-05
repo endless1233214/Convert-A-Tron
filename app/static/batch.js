@@ -37,12 +37,14 @@ const failures = {
 };
 const cancellable = new Set(["uploaded", "identifying", "ready", "queued", "running", "interrupted"]);
 const active = new Set(["uploaded", "identifying", "queued", "running"]);
+const reconnecting = "Status temporarily unavailable. Reconnecting automatically.";
 const labels = new Map();
 const selections = new Map();
 const rows = new Map();
 let selectedFiles = [];
 let current = null;
 let pendingUpload = null;
+let unconfirmedIntake = null;
 let uploading = false;
 let mutating = false;
 let previewing = false;
@@ -123,6 +125,7 @@ function updateUpload() {
 
 function chooseFiles(files) {
   if (uploading) return;
+  unconfirmedIntake = null;
   selectedFiles = [];
   const list = Array.from(files);
   if (list.length > Number(limits.maxFiles)) {
@@ -195,28 +198,36 @@ async function submitUpload(event) {
   updateUpload();
   announce("Opening your upload session.");
   try {
-    const owner = await ensureOwner();
+    const owner = unconfirmedIntake?.owner || await ensureOwner();
     const target = ownerPath(owner) + "/batches";
-    const key = crypto.randomUUID();
+    const key = unconfirmedIntake?.key || crypto.randomUUID();
     uploadProgress.removeAttribute("value");
     uploadProgress.hidden = false;
     announce("Uploading selected files.");
     let receipt;
     try {
-      receipt = await upload(target, key);
+      // Retrying the same selection keeps its original intake identity.
+      if (unconfirmedIntake) receipt = await checkOperation(owner, key, "POST", "intake", target);
+      if (!receipt) receipt = await upload(target, key);
     } catch (error) {
-      if (error.status && error.status < 500) throw error;
+      if (error.status && error.status < 500) {
+        unconfirmedIntake = null;
+        throw error;
+      }
+      unconfirmedIntake = {owner, key};
       pendingUpload = null;
       updateUpload();
       announce("Checking whether the server received the upload.");
       receipt = await checkOperation(owner, key, "POST", "intake", target, true);
-      if (receipt?.status === "failed") {
-        throw new Error("The upload was interrupted. Submit the selected files again to start a new upload.");
-      }
-      if (!receipt?.batch) {
-        throw new Error("The upload could not be confirmed. Refresh batch history before starting a new upload.");
-      }
     }
+    if (receipt?.status === "failed") {
+      unconfirmedIntake = null;
+      throw new Error("The upload was interrupted. Submit the selected files again to start a new upload.");
+    }
+    if (!receipt?.batch) {
+      throw new Error("The upload could not be confirmed. Submit the same selection to retry safely.");
+    }
+    unconfirmedIntake = null;
     selectedFiles = [];
     filesInput.value = "";
     openBatch(owner, receipt.batch);
@@ -333,6 +344,7 @@ async function pollStatus() {
       batch.jobs = data.jobs;
       renderBatch();
     }
+    if (get("batch-feedback").textContent === reconnecting) announce("");
     batch.interval = batch.jobs.some(job => active.has(job.state)) ? 2000 : Math.min(batch.interval * 2, 30000);
   } catch (error) {
     if (batch !== current) return;
@@ -346,7 +358,7 @@ async function pollStatus() {
         : "This batch is unavailable. It may have expired.");
     } else {
       batch.interval = Math.min(60000, Math.max(batch.interval * 2, error.retryAfter * 1000 || 0));
-      announce("Status temporarily unavailable. Reconnecting automatically.");
+      announce(reconnecting);
     }
   } finally {
     statusRequest = null;
@@ -529,8 +541,9 @@ async function applySharedOutput() {
     if (current !== batch || destination !== shared.value) return;
     const compatible = data.outputs.find(choice => choice.output === destination)?.jobs || {};
     for (const job of batch.jobs) {
-      if (compatible[job.id]) {
-        selections.set(job.id, compatible[job.id].id);
+      const edge = compatible[job.id];
+      if (edge && job.state === "ready" && job.identification.options.some(option => option.id === edge.id)) {
+        selections.set(job.id, edge.id);
         get("output-" + job.id)?.dispatchEvent(new Event("apply-output"));
       }
     }
