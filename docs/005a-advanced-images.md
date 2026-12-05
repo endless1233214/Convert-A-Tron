@@ -6,7 +6,7 @@ The development base is [draft PR #11](https://github.com/endless1233214/Convert
 
 The baseline has 7 image formats, 26 recognized input formats including PDF, and 123 general direct edges. This candidate has 16 image formats, 35 recognized input formats, and 141 general direct edges. The separate PDF-to-PNG ZIP edge and the existing standalone operations retain their own counts. Every addition connects one format to PNG in both directions. Other combinations require a user-selected intermediate conversion.
 
-The native workflow records actual codec inventories for both architectures, verifies both FFmpeg executables, tests every direct route through the legacy HTTP and retained workers, and validates the decoded outputs. It also exercises the queue, recovery and storage controls, browser engines, dependency audit, image scans, SBOM, immutable registry rehearsal and the AMD64 TrueNAS renderer. Evidence is revision-specific. The draft PR records the exact run and resulting digests when available.
+The native workflow records actual codec inventories for both architectures, verifies both FFmpeg executables, tests every direct route through the legacy HTTP and retained workers, and validates the decoded outputs. It also exercises the queue, recovery and storage controls, browser engines, dependency audit, image scans, SBOM, immutable registry rehearsal and the AMD64 TrueNAS renderer. The AMD64 qualification repeats the multi-gigabyte media test because this milestone changes the FFmpeg runtime. Evidence is revision-specific. The draft PR records the exact run and resulting digests when available.
 
 ## Fidelity and limits
 

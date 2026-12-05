@@ -1,5 +1,6 @@
 """Fidelity and bounded rejection through the isolated legacy HTTP candidate."""
 import io
+import struct
 
 from PIL import Image, ImageCms
 import httpx
@@ -57,6 +58,37 @@ def test_sequence_frame_selection_and_option_rejection():
     assert request("sample.tiff", data, "webp", '{"quality":false}').status_code == 400
     assert request("sample.tiff", data, "webp", '{"quality":85,"lossless":true}').status_code == 400
     assert request("sample.tiff", data, "png", '{"quality":80}').status_code == 400
+
+
+def test_advanced_alpha_and_cmyk_conversion():
+    color = (42, 153, 73, 68)
+    source = image_bytes(Image.new("RGBA", (64, 48), color), "PNG")
+    for kind in ("avif", "jp2", "tga", "qoi"):
+        advanced = convert("sample.png", source, kind)
+        png = convert(f"sample.{kind}", advanced, "png")
+        with Image.open(io.BytesIO(png)) as image:
+            red, green, blue, alpha = image.getpixel((8, 8))
+            assert alpha == 68
+            tolerance = 6 if kind == "avif" else 0
+            assert all(abs(actual - expected) <= tolerance
+                       for actual, expected in zip((red, green, blue), color[:3]))
+
+    cmyk = image_bytes(Image.new("CMYK", (24, 16), (255, 0, 0, 0)), "TIFF")
+    converted = convert("sample.tiff", cmyk, "png")
+    with Image.open(io.BytesIO(converted)) as image:
+        assert image.mode == "RGB" and image.getpixel((5, 5)) == (0, 255, 255)
+
+
+def test_native_netpbm_variants_and_unsigned_precision():
+    samples = (
+        ("pbm", b"P1\n2 2\n0 1\n1 0\n", 255),
+        ("pgm", b"P5\n2 2\n65535\n" + struct.pack(">4H", 1009, 10000, 23000, 65535), 1009),
+        ("ppm", b"P3\n2 2\n255\n10 20 30 40 50 60 70 80 90 99 99 99\n", (10, 20, 30)),
+    )
+    for kind, data, expected in samples:
+        out = convert(f"sample.{kind}", data, "png")
+        with Image.open(io.BytesIO(out)) as image:
+            assert image.size == (2, 2) and image.getpixel((0, 0)) == expected
 
 
 def test_rejects_truncation_dimensions_pixels_and_frame_limits():

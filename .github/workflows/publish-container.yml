@@ -159,6 +159,12 @@ jobs:
           bash scripts/test_disk_scratch.sh "convert-a-tron:qualified-$ARCH" smoke | tee evidence/disk-scratch.json
           sed 's/^/Disk scratch: /' evidence/disk-scratch.json >> evidence/regression.txt
 
+      - name: Requalify large media streaming after the FFmpeg change
+        if: matrix.arch == 'amd64' && github.head_ref == 'codex/milestone-005a-advanced-image-conversion'
+        run: |
+          set -euo pipefail
+          python -m scripts.qualify_queue "convert-a-tron:qualified-$ARCH" large | tee evidence/queue-large.json
+
       - name: Require complete, passing evidence
         run: python scripts/oci_release.py certify evidence candidate-layout "$(git rev-parse HEAD)" "$ARCH"
 

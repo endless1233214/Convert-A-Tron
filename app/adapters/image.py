@@ -112,7 +112,8 @@ def convert_image(source: Path, destination: Path, output_format: str, *, input_
             modes = {"1", "L", "P", "RGB", "RGBA"}
             if output_format == "png":
                 modes |= {"LA", "I;16"}
-                if image.mode in {"I;16B", "I;16L"}:
+                if image.mode in {"I;16B", "I;16L"} or (input_format == "pgm" and image.mode == "I"):
+                    # Pillow decodes high-precision PGM samples into 32-bit integers.
                     image = image.convert("I;16")
             if image.mode not in modes:
                 image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
