@@ -555,7 +555,7 @@ function renderImageOptions(fields, job, edge, values, updateFidelity) {
   fields.replaceChildren();
   fields.hidden = available.length === 0;
   if (!available.length) return;
-  fields.append(element("legend", "Settings for " + job.name));
+  fields.append(element("legend", "Conversion settings"));
   const controls = new Map();
   const names = {
     preserve_sequence: "Preserve all " + plural,
@@ -581,8 +581,11 @@ function renderImageOptions(fields, job, edge, values, updateFidelity) {
   }
 
   for (const key of Object.keys(names).filter(key => available.includes(key))) {
+    const field = element("div");
     const label = element("label", names[key]);
     const control = key === "frame" ? element("select") : element("input");
+    control.id = "option-" + key + "-" + job.id;
+    label.htmlFor = control.id;
     if (key === "frame") {
       control.append(new Option("First " + unit.toLowerCase() + " (default)", ""));
       for (let index = 0; index < count; index++) control.append(new Option(unit + " " + (index + 1), index));
@@ -593,7 +596,7 @@ function renderImageOptions(fields, job, edge, values, updateFidelity) {
     } else {
       control.type = "checkbox";
       control.checked = values[key] === true;
-      label.classList.add("batch-checkbox");
+      field.classList.add("batch-checkbox");
     }
 
     if (control.type !== "checkbox") control.value = values[key] ?? "";
@@ -610,9 +613,9 @@ function renderImageOptions(fields, job, edge, values, updateFidelity) {
     };
     control.addEventListener("input", update);
     if (key === "frame") control.addEventListener("change", update);
-    label.append(control);
+    field.append(label, control);
     controls.set(key, control);
-    fields.append(label);
+    fields.append(field);
   }
   updateVisibility();
 }
