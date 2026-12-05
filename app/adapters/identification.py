@@ -51,8 +51,9 @@ def image_signature(head: bytes) -> str | None:
 def probe_image(path: Path, format_id: str) -> dict:
     from .image import frame_count, open_image
     with open_image(path, format_id) as image:
+        width, height = image.size
         frames = frame_count(image, format_id)
-        return result("identified", format_id, width=image.width, height=image.height,
+        return result("identified", format_id, width=width, height=height,
                       animated=frames > 1, frames=frames)
 
 

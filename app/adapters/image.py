@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import warnings
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from PIL import Image, ImageCms, ImageOps
@@ -27,26 +28,26 @@ def check_geometry(image: Image.Image) -> None:
         raise ValueError("Image dimensions exceed the configured limits")
 
 
-def open_image(source: Path, expected: str) -> Image.Image:
-    image = Image.open(source, formats=[IMAGE_READERS.get(expected, expected.upper())])
-    try:
-        check_geometry(image)
-    except ValueError:
-        image.close()
-        raise
-    return image
+@contextmanager
+def open_image(source: Path, expected: str):
+    # A file object avoids Pillow's mmap path for raw TIFF tiles. That path
+    # can map 16-bit pixels using already rotated dimensions.
+    with source.open("rb") if expected == "tiff" else nullcontext(source) as input_file:
+        with Image.open(input_file, formats=[IMAGE_READERS.get(expected, expected.upper())]) as image:
+            check_geometry(image)
+            yield image
 
 
 def frame_count(image: Image.Image, kind: str) -> int:
     if kind in {"gif", "tiff"}:
-        # These plugins discover frames by seeking. Bound the traversal before
-        # querying n_frames, which by itself would walk to the end.
-        try:
-            image.seek(MAX_IMAGE_FRAMES)
-        except EOFError:
-            image.seek(0)
-        else:
-            raise ValueError("Too many image frames or pages")
+        # Seek incrementally. TIFF records the requested frame in its count at
+        # EOF, so a single seek beyond the last frame can report the wrong count.
+        for index in range(1, MAX_IMAGE_FRAMES + 1):
+            try:
+                image.seek(index)
+            except EOFError:
+                return index
+        raise ValueError("Too many image frames or pages")
     frames = getattr(image, "n_frames", 1)
     if not 1 <= frames <= MAX_IMAGE_FRAMES:
         raise ValueError("Too many image frames or pages")

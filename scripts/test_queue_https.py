@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import argparse
 import http.client
+import io
 import json
 import ssl
 import subprocess
@@ -15,6 +16,8 @@ import uuid
 from contextlib import ExitStack, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 MAX_REQUEST = 2 * 1024 * 1024
@@ -268,10 +271,15 @@ def exercise(image: str, mount_source=False, browser=None, *, workload=None,
                 time.sleep(0.04)
             raise RuntimeError(f'Queue did not reach {state}')
         job = base+'/jobs/'+wait_state(batch_path,'ready')['id']
-        assert call('POST',job+'/schedule',mutating | auth | {'X-Conversion-Edge':'png.to.jpg'})[0] == 202
+        assert call('POST',batch_path+'/schedule',mutating | auth | {
+            'Content-Type':'application/json', 'Idempotency-Key':uuid.uuid4().hex},
+            json.dumps({job.rsplit('/', 1)[-1]: {'edge': 'png.to.qoi', 'options': {'strip_metadata': True}}}).encode())[0] == 202
         wait_state(job,'completed')
         code,headers,data = call('GET',job+'/result',auth)
-        assert code==200 and data.startswith(b'\xff\xd8\xff') and headers['cache-control']=='no-store'
+        assert code == 200 and headers['cache-control'] == 'no-store'
+        with Image.open(io.BytesIO(data)) as decoded, Image.open(io.BytesIO(PNG)) as source:
+            assert decoded.format == 'QOI' and decoded.size == source.size
+            assert decoded.convert('RGBA').tobytes() == source.convert('RGBA').tobytes()
         assert call('GET',job+'/result')[0] == 404
         print('PASS real HTTPS reverse proxy, cookie ownership and retained attachment stream')
     except BaseException:

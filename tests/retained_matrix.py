@@ -111,7 +111,7 @@ def execute(lifetime, parent, source, args):
                     assert archive.namelist() == ['page-1.png']
             elif kind in IMAGE_OUTPUTS or kind in ADVANCED_IMAGES:
                 check_image_output(raw, args[1], kind)
-        data = None
+        data = raw
     assert hashlib.sha256(source.read_bytes()).hexdigest() == with_source and source.stat().st_ctime_ns == before.st_ctime_ns
     shutil.rmtree(attempt.attempt.path)
     return data
@@ -136,6 +136,18 @@ def exercise_matrix(base: Path, lifetime):
         assert data['format'] == kind and data['status'] == 'identified', data
     for edge in (*DIRECT_EDGES, PDF_RENDER):
         execute(lifetime, base, canonical[edge.source], (edge.operation,edge.source,edge.destination))
+    sequence = isolated / 'sequence'
+    frames = [Image.new('RGB', (64, 48), (0, 0, 210)), Image.new('RGB', (64, 48), (180, 0, 0))]
+    frames[0].save(sequence, 'TIFF', save_all=True, append_images=frames[1:])
+    sequence.chmod(0o400)
+    assert execute(lifetime, base, sequence, ('identify', 'upload', 'json'))['characteristics']['frames'] == 2
+    raw = execute(lifetime, base, sequence, ('convert', 'tiff', 'png', '{"frame":1}'))
+    with Image.open(io.BytesIO(raw)) as image:
+        assert image.getpixel((30, 30)) == (180, 0, 0)
+    excessive = isolated / 'excessive'
+    frames[0].save(excessive, 'TIFF', save_all=True, append_images=[frames[1]] * 64)
+    excessive.chmod(0o400)
+    assert execute(lifetime, base, excessive, ('identify', 'upload', 'json'))['status'] != 'identified'
     silent = isolated / 'silent'
     silent.write_bytes((source_dir / 'silent.mp4').read_bytes())
     silent.chmod(0o400)
