@@ -10,6 +10,9 @@ from typing import Literal
 
 from .formats import AUDIO_OUTPUTS, FORMATS, INPUT_FORMATS, OUTPUT_ALIASES
 
+from .image_formats import ADVANCED_IMAGES
+from .image_options import image_fidelity, image_options
+
 Status = Literal["implemented", "verified", "experimental", "planned"]
 
 
@@ -60,6 +63,7 @@ ENGINES = {
 CATEGORY_ENGINE = {"Images": "images.pillow", "Audio": "media.ffmpeg", "Video": "media.ffmpeg", "Documents": "office.libreoffice"}
 PDF_ENGINE = "pdf.pypdf"
 EXTRA_MIME_TYPES = {
+    **{kind: (spec.mime,) for kind, spec in ADVANCED_IMAGES.items()},
     "jpg": ("image/jpeg",), "wav": ("audio/wav", "audio/x-wav"), "mp3": ("audio/mpeg",),
     "m4a": ("audio/mp4", "audio/x-m4a"), "mov": ("video/quicktime",), "mkv": ("video/x-matroska",),
     "avi": ("video/x-msvideo",), "heic": ("image/heic", "image/heif"),
@@ -93,7 +97,20 @@ class Edge:
     status: Status = "verified"
 
     def usable(self, characteristics: dict) -> bool:
-        return ENGINES[self.engine].available and all(characteristics.get(key) is True for key in self.requires)
+        return self.available and all(characteristics.get(key) is True for key in self.requires)
+
+    @property
+    def available(self) -> bool:
+        return ENGINES[self.engine].available and codecs_available(self.source, self.destination)
+
+
+@cache
+def codecs_available(source: str, destination: str) -> bool:
+    codecs = {ADVANCED_IMAGES[kind].codec for kind in (source, destination) if kind in ADVANCED_IMAGES} - {None}
+    if not codecs:
+        return True
+    from PIL import features
+    return all(features.check(codec) for codec in codecs)
 
 
 def direct_edge(source: str, destination: str) -> Edge:
@@ -101,8 +118,10 @@ def direct_edge(source: str, destination: str) -> Edge:
     engine = CATEGORY_ENGINE[category]
     required = ()
     if category == "Images":
-        behavior = "lossy" if destination in {"jpg", "webp", "gif"} else "transformation"
-        fidelity = "Keeps one frame/page. Metadata, transparency, bit depth or colors may change."
+        behavior, fidelity = image_fidelity(source, destination)
+        return Edge(f"{source}.to.{destination}", source, destination, engine, behavior, fidelity,
+                    options=image_options(source, destination),
+                    status="implemented" if source in ADVANCED_IMAGES or destination in ADVANCED_IMAGES else "verified")
     elif category == "Documents":
         behavior, fidelity = "rendering", "Produces a PDF; editable document structure and some layout may be lost."
     elif destination in AUDIO_OUTPUTS:
@@ -122,6 +141,7 @@ PDF_RENDER = Edge("pdf.render.png-zip", "pdf", "zip", "pdf.poppler", "rendering"
 STANDALONE_ENGINES = {"strip-metadata": "images.pillow", "merge-pdf": PDF_ENGINE, "pdf-to-images": PDF_RENDER.engine}
 EDGES = (*DIRECT_EDGES, PDF_RENDER)
 BY_PAIR = {(edge.source, edge.destination): edge for edge in EDGES}
+EDGES_BY_ID = {edge.id: edge for edge in EDGES}
 INPUT_IDS = (*FORMATS, "pdf")
 
 
@@ -134,9 +154,13 @@ def options_for(format_id: str, characteristics: dict) -> list[Edge]:
     return [edge for edge in EDGES if edge.source == format_id and edge.usable(characteristics)]
 
 
+def available_outputs(format_id: str) -> tuple[str, ...]:
+    return tuple(edge.destination for edge in DIRECT_EDGES if edge.source == format_id and edge.available)
+
+
 def name_hint(extension: str) -> str | None:
     return "pdf" if extension == "pdf" else INPUT_FORMATS[extension].slug if extension in INPUT_FORMATS else None
 
 
 def public_edge(edge: Edge) -> dict:
-    return dict(asdict(edge), available=ENGINES[edge.engine].available)
+    return dict(asdict(edge), available=edge.available)

@@ -15,3 +15,17 @@ Use a trusted private instance. File content is identified in a bounded worker; 
 Multipart limits return 413; admission pressure returns 429; unsupported or malformed content on direct routes returns 422; worker deadlines return 504; storage exhaustion surfaced by the filesystem returns 507. For probe-only requests, usable identification statuses are `identified`, `unknown`, `unsupported`, `ambiguous`, `malformed`, `encrypted`, and `unavailable`. These distinguish probe results rather than promising validation of all embedded data.
 
 Storage counters are not persistent job state. A service restart invalidates staged tokens. Reverse proxies must not log request bodies, authorization/cookie headers, or buffer unbounded responses; configure upload/stream timeouts and private access.
+
+## Image options
+
+For direct or staged header clients, send one JSON object in the optional X-Conversion-Options header, at most 256 bytes. A native URL-encoded staged form can use the optional options body field. Use the edge's advertised option keys and the identified file's frames count.
+
+| Option | Accepted value |
+|---|---|
+| quality | Integer from 1 through 100 for JPEG, AVIF or lossy WebP |
+| lossless | Boolean for WebP. Omit quality for lossless encoding. |
+| strip_metadata | Boolean. Removes embedded metadata and the ICC profile. |
+| background | Quoted #RRGGBB color for JPEG, PCX or Netpbm. Default is white. |
+| frame | Zero-based frame or page index within the identified frame count. Default is 0. |
+
+For an individual queue schedule, send the same header with X-Conversion-Edge. A batch schedule accepts either the original edge ID string or an object with edge and options keys per job. Options are immutable once accepted and part of idempotency comparison. A retry reuses the saved options. The batch browser schedules with default settings.

@@ -280,7 +280,8 @@ async def batch_suite():
         status, _, errors = await schedule({first: "png.to.jpg", third: "png.to.jpg"})
         assert status == 409 and set(errors["jobs"]) == {third}
         assert (await request("GET", path, auth | conditional))[0] == 304
-        selections = {second: "png.to.webp", first: "png.to.jpg"}
+        selected_webp = {"edge": "png.to.webp", "options": {"lossless": True}}
+        selections = {second: selected_webp, first: "png.to.jpg"}
         status, _, receipt = await schedule(selections)
         assert status == 202 and receipt["jobs"] == [first, second]
         assert (await request("GET", path, auth | conditional))[0] == 200
@@ -296,16 +297,19 @@ async def batch_suite():
                 store.db.execute("UPDATE jobs SET policy='retired-policy' WHERE id=?", (first,))
             claim = store.claim()
             assert claim["id"] == second and claim["kind"] == "convert" and store.claim() is None
+            assert json.loads(claim["raw_options"]) == {"lossless": True}
             assert store.job(owner, proof, first)["failure"] == "capability_changed"
             store.settle(second, claim["generation"], interrupted=True)
         await store.call(dispatch)
-        assert (await schedule({first: "png.to.jpg", second: "png.to.webp"}))[2] == receipt
+        assert (await schedule({first: "png.to.jpg", second: selected_webp}))[2] == receipt
         job_path = scope(owner).removesuffix("/batches") + "/jobs/" + second
         retry_headers = auth | MUTATE | {"idempotency-key": key()}
         retry = await request("POST", job_path + "/retry", retry_headers)
         assert retry[0] == 202
         assert (await request("POST", job_path + "/retry", retry_headers))[2] == retry[2]
         assert (await request("POST", job_path + "/retry", retry_headers | {"idempotency-key": key()}))[0] == 409
+        policy = await store.call(lambda: store.db.execute("SELECT policy FROM jobs WHERE id=?", (second,)).fetchone()[0])
+        assert policy == 'retained-v2:{"lossless":true}'
         await store.call(fill_mutation_receipts, store, owner, MAX_OWNER_MUTATIONS - 2)
         assert (await request("POST", path + "/schedule", headers | {"idempotency-key": key()},
                               json.dumps(selections).encode()))[0] == 429
@@ -334,7 +338,7 @@ async def background_suite():
         foreign = {'cookie': headers[b'set-cookie'].decode().partition(';')[0]}
         mutation = auth | MUTATE
         image = io.BytesIO()
-        Image.new('RGB', (48,24), 'green').save(image, format='PNG')
+        Image.new('RGBA', (48,24), (0, 0, 0, 0)).save(image, format='PNG')
         body = multipart(image.getvalue())
 
         async def upload():
@@ -360,7 +364,8 @@ async def background_suite():
             item = await store.call(lambda: store.db.execute("SELECT object_key FROM storage_entries WHERE job=? AND kind='result'", (job,)).fetchone()[0])
             return DATA.data / 'results' / item
 
-        schedule = mutation | {'x-conversion-edge':'png.to.jpg'}
+        schedule = mutation | {'x-conversion-edge':'png.to.jpg',
+                               'x-conversion-options': json.dumps({'quality': 95, 'background': '#209060'})}
         path, job = await upload()
         ready = await state(path, 'ready')
         assert ready['identification']['format'] == 'png'
@@ -373,6 +378,8 @@ async def background_suite():
         route = path + '/result'
         code, headers, image_result = await request('GET', route, auth, raw=True)
         assert code == 200 and image_result.startswith(b'\xff\xd8\xff')
+        with Image.open(io.BytesIO(image_result)) as decoded:
+            assert all(abs(a - b) < 5 for a, b in zip(decoded.getpixel((20, 12)), (32, 144, 96)))
         assert headers[b'cache-control'] == b'no-store' and b'attachment' in headers[b'content-disposition']
         assert (await request('GET', route, auth | {'range':'bytes=0-5'}))[0] == 416
         retained = await result_path(job)

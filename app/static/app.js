@@ -1,5 +1,45 @@
 const downloads = new WeakMap();
 
+const imageOptions = {
+  quality: {label: "Quality (1–100)", type: "number", min: 1, max: 100},
+  frame: {label: "Frame or page index (0 is first)", type: "number", min: 0, max: 63},
+  background: {label: "Background color (#RRGGBB)", type: "text", pattern: "#[0-9a-fA-F]{6}", placeholder: "White"},
+  lossless: {label: "Lossless WebP", type: "checkbox"},
+  strip_metadata: {label: "Strip metadata and color profile", type: "checkbox"},
+};
+
+function showImageSettings(form, edge, frames) {
+  const details = form.querySelector("[data-image-settings]");
+  if (!details) return;
+  const fields = details.querySelector("div");
+  fields.replaceChildren();
+  for (const name of edge?.options ?? []) {
+    if (name === "frame" && frames === 1) continue;
+    const {label, ...attributes} = imageOptions[name];
+    const container = document.createElement("label");
+    const input = document.createElement("input");
+    Object.assign(input, attributes, {name});
+    if (name === "frame" && frames) input.max = frames - 1;
+    container.append(label, input);
+    fields.append(container);
+  }
+  details.hidden = !fields.children.length;
+}
+
+function settingsFor(form, edge) {
+  const options = {};
+  for (const input of form.querySelectorAll("[data-image-settings] input")) {
+    if (!edge.options.includes(input.name)) continue;
+    if (!input.reportValidity()) throw new Error("Check the selected image options.");
+    if (input.type === "checkbox") {
+      if (input.checked) options[input.name] = true;
+    } else if (input.value) {
+      options[input.name] = input.type === "number" ? input.valueAsNumber : input.value;
+    }
+  }
+  return Object.keys(options).length ? {options: JSON.stringify(options)} : {};
+}
+
 function nativeDownload(form, endpoint, status, fields = null) {
   downloads.get(form)?.remove();
   const frame = document.createElement("iframe");
@@ -35,6 +75,20 @@ function nativeDownload(form, endpoint, status, fields = null) {
 }
 
 document.querySelectorAll("form[data-endpoint]").forEach((form) => {
+  if (form.dataset.source) {
+    fetch("/api/capabilities").then(response => response.json()).then(({edges}) => {
+      const output = form.elements.output_format;
+      const fidelity = form.querySelector("[data-fidelity]");
+      const update = () => {
+        const edge = edges.find(item => item.source === form.dataset.source && item.destination === output.value);
+        fidelity.textContent = edge?.fidelity || "";
+        fidelity.hidden = !edge;
+        showImageSettings(form, edge);
+      };
+      output.addEventListener("change", update);
+      update();
+    }).catch(() => {});
+  }
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const button = form.querySelector("button");
@@ -54,11 +108,12 @@ document.querySelectorAll("form[data-endpoint]").forEach((form) => {
       const data = await response.json();
       if (!response.ok || !data.upload_token) throw new Error(data.detail || "Could not identify file.");
       const output = form.elements.output_format.value;
-      if (!data.options.some(edge => edge.destination === output)) {
+      const edge = data.options.find(item => item.destination === output);
+      if (!edge) {
         await fetch("/api/staged", {method:"DELETE", headers:{Authorization:"Bearer " + data.upload_token}});
         throw new Error("That output is unavailable for detected " + data.format.toUpperCase() + " content.");
       }
-      nativeDownload(form, "/api/staged/convert", status, {upload_token: data.upload_token, output});
+      nativeDownload(form, "/api/staged/convert", status, {upload_token: data.upload_token, output, ...settingsFor(form, edge)});
       status.textContent = [data.warning, "Processing locally. The browser will handle the download."].filter(Boolean).join(" ");
     } catch (error) {
       status.textContent = error.message;
@@ -104,7 +159,9 @@ if (universal) {
     catch (_) { return `Request failed (${response.status})`; }
   };
   const showFidelity = () => {
-    fidelity.textContent = lease?.options[select.selectedIndex]?.fidelity || "";
+    const edge = lease?.options[select.selectedIndex];
+    fidelity.textContent = edge?.fidelity || "";
+    showImageSettings(universal, edge, lease?.characteristics.frames);
   };
   const cancel = async () => {
     downloads.get(universal)?.remove();
@@ -174,7 +231,11 @@ if (universal) {
   convertButton.addEventListener("click", () => {
     if (busy || !lease) return;
     status.textContent = "Converting locally. The browser will handle the download.";
-    nativeDownload(universal, "/api/staged/convert", status,
-      {upload_token: lease.upload_token, output: select.value});
+    try {
+      nativeDownload(universal, "/api/staged/convert", status, {upload_token: lease.upload_token,
+        output: select.value, ...settingsFor(universal, lease.options[select.selectedIndex])});
+    } catch (error) {
+      status.textContent = error.message;
+    }
   });
 }

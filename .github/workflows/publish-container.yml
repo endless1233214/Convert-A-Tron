@@ -86,6 +86,11 @@ jobs:
           test "$expected" = "$actual"
           printf 'Linux %s candidate: `%s` from `%s`\n' "$ARCH" "$actual" "$revision" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Verify FFmpeg binaries and shared libraries
+        run: |
+          docker run -i --rm --pull never --network none --entrypoint python "convert-a-tron:qualified-$ARCH" \
+            - < scripts/check_ffmpeg_runtime.py > evidence/ffmpeg-runtime.json
+
       - name: Set up Trivy
         uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
         with:
@@ -104,7 +109,16 @@ jobs:
             --output "$RUNNER_TEMP/scan-raw.json" --input candidate-layout
           jq 'del(.Results[]?.Secrets[]?.Match, .Results[]?.Secrets[]?.Code)' \
             "$RUNNER_TEMP/scan-raw.json" > evidence/scan.json
-          trivy --cache-dir "$cache" image --format cyclonedx --output evidence/sbom.cdx.json --input candidate-layout
+          trivy --cache-dir "$cache" image --format cyclonedx --output "$RUNNER_TEMP/sbom.cdx.json" --input candidate-layout
+          jq '.components += [{
+            type: "application", name: "FFmpeg", version: "8.1.4", "bom-ref": "pkg:generic/ffmpeg@8.1.4",
+            purl: "pkg:generic/ffmpeg@8.1.4", licenses: [{license: {id: "GPL-2.0-or-later"}}],
+            externalReferences: [{type: "distribution", url: "https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz",
+              hashes: [{alg: "SHA-256", content: "8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac"}]}]
+          }] | .metadata.component["bom-ref"] as $root |
+            .dependencies |= (map(if .ref == $root then .dependsOn += ["pkg:generic/ffmpeg@8.1.4"] else . end)
+              + [{ref: "pkg:generic/ffmpeg@8.1.4", dependsOn: []}])' \
+            "$RUNNER_TEMP/sbom.cdx.json" > evidence/sbom.cdx.json
           jq -r '.Results[] | .Vulnerabilities[]? | select(.Severity == "HIGH" or .Severity == "CRITICAL") |
             [.Severity,.VulnerabilityID,.PkgName,.InstalledVersion,.FixedVersion] | @tsv' evidence/scan.json
 
@@ -120,6 +134,8 @@ jobs:
           python -m pytest -q | tee evidence/regression.txt
           docker compose -f docker-compose.yml config --quiet
           docker compose -f compose.dockge.yml config --quiet
+          docker run -i --rm --pull never --network none --entrypoint python "convert-a-tron:qualified-$ARCH" \
+            - < scripts/image_inventory.py > evidence/image-inventory.json
           sh scripts/test_candidate.sh "convert-a-tron:qualified-$ARCH" | tee -a evidence/regression.txt
           python scripts/test_supervision.py "convert-a-tron:qualified-$ARCH" | tee -a evidence/regression.txt
           bash scripts/test_queue_store.sh "convert-a-tron:qualified-$ARCH" disk | tee -a evidence/regression.txt
@@ -289,22 +305,21 @@ jobs:
     name: Queue ${{ matrix.scenario }} on Linux ${{ matrix.arch }}
     needs: qualify
     if: >-
-      (github.event_name == 'pull_request' && github.head_ref == 'codex/milestone-004b-5-final-qualification') ||
+      (github.event_name == 'pull_request' &&
+        (github.head_ref == 'codex/milestone-004b-5-final-qualification' ||
+         github.head_ref == 'codex/milestone-005a-advanced-image-conversion')) ||
       (github.event_name == 'workflow_dispatch' && (inputs.qualify_queue || inputs.publish))
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-            scenario: endurance
+        # 005A changes the media engine. Exercise the large transfer on its
+        # own runner and keep the existing endurance gates for final release.
+        scenario: ${{ github.head_ref == 'codex/milestone-005a-advanced-image-conversion' && fromJSON('["large"]') || fromJSON('["endurance","large"]') }}
+        arch: [amd64, arm64]
+        exclude:
           - arch: arm64
-            runner: ubuntu-24.04-arm
-            scenario: endurance
-          - arch: amd64
-            runner: ubuntu-24.04
             scenario: large
     env:
       ARCH: ${{ matrix.arch }}

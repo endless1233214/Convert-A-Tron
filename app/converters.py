@@ -6,6 +6,7 @@ from pathlib import Path
 
 from . import config
 from .adapters.identification import identify
+from .image_options import validate_options
 from .registry import BY_PAIR, ENGINES, STANDALONE_ENGINES
 
 
@@ -16,7 +17,8 @@ def same_content(path: Path, expected: str) -> dict:
     return detected["characteristics"]
 
 
-def run_operation(operation: str, job: Path, extension: str, output: str, *, retained: Path | None = None) -> None:
+def run_operation(operation: str, job: Path, extension: str, output: str, *, retained: Path | None = None,
+                  options: dict | None = None) -> None:
     if operation == "identify":
         detected = identify(retained if retained is not None else job / "input-0.upload")
         (job / "identification.json").write_text(json.dumps(detected), encoding="utf-8")
@@ -26,11 +28,15 @@ def run_operation(operation: str, job: Path, extension: str, output: str, *, ret
     destination = job / f"output.{output}"
     if operation == "convert":
         edge = BY_PAIR.get((extension, output))
-        if edge is None or edge.operation != operation or not edge.usable(same_content(source, extension)):
+        characteristics = same_content(source, extension)
+        if edge is None or edge.operation != operation or not edge.usable(characteristics):
             raise ValueError("Unsupported conversion")
+        options = validate_options(edge.options, options or {}, characteristics)
         adapter = ENGINES[edge.engine].load()
         if retained is not None and edge.engine == "media.ffmpeg":
             adapter.convert(source, destination, extension, output, report_progress=True)
+        elif edge.engine == "images.pillow":
+            adapter.convert(source, destination, extension, output, options=options)
         else:
             adapter.convert(source, destination, extension, output)
         features = same_content(destination, output)

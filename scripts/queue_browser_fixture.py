@@ -108,7 +108,7 @@ def exercise_browser(image, origin, restart, proxy, engine):
         page.get_by_role('button', name='Apply to compatible files').click()
         expect(row('first.png').get_by_role('combobox')).to_have_value('png.to.jpg')
         expect(row('second.bmp').get_by_role('combobox')).to_have_value('bmp.to.jpg')
-        expect(row('first.png')).to_contain_text('Metadata, transparency')
+        expect(row('first.png')).to_contain_text('Alpha is composited over white by default')
         expect(row('tone.wav').get_by_role('combobox')).to_have_value('')
         row('second.bmp').get_by_role('combobox').select_option('bmp.to.png')
 

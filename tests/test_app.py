@@ -14,7 +14,8 @@ def test_homepage():
     assert 'Convert-A-Tron' in response.text
     assert '/convert/jpg' in response.text
 
-def test_dedicated_converter_page():
+def test_dedicated_converter_page(monkeypatch):
+    monkeypatch.setattr("app.registry.engine_available", lambda engine: True)
     response = client.get('/convert/docx')
     assert response.status_code == 200
     assert 'Convert DOCX files' in response.text

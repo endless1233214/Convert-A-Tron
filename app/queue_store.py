@@ -20,7 +20,8 @@ from pathlib import Path
 from threading import Event
 
 from . import config
-from .registry import EDGES, name_hint, options_for, public_edge
+from .image_options import parse_options, validate_options
+from .registry import EDGES_BY_ID, name_hint, options_for, public_edge
 
 from .queue_storage import DB_PAGES, MIB, PAGE_SIZE, QueueMounts, fs_bytes, sync_directory, verify_input
 from .recovery_fence import Lifetime, _identifier
@@ -28,8 +29,8 @@ from .recovery_fence import Lifetime, _identifier
 APPLICATION_ID = 0x43415451
 SCHEMA_VERSION = 3
 POLICY = 'retained-v1'
+OPTIONS_POLICY = 'retained-v2:'
 RESULT_TTL = 3600
-EDGES_BY_ID = {edge.id: edge for edge in EDGES}
 ACTIVE = ('identifying', 'running')
 WAITING = ('uploaded', 'ready', 'queued', 'interrupted')
 MAX_OWNERS = 64
@@ -547,24 +548,25 @@ class QueueStore:
                             (owner, *scope, key, fingerprint, json.dumps(receipt), now + MUTATION_TTL))
         return receipt
 
-    def schedule_batch(self, owner: str, proof: bytes, batch: str, selections: dict[str, str], key: str) -> dict:
+    def schedule_batch(self, owner: str, proof: bytes, batch: str, selections: dict[str, str | dict], key: str) -> dict:
         def apply():
             rows = {row['id']: row for row in self.owned_batch(owner, proof, batch)}
             planned, errors = [], {}
-            for job, edge_id in selections.items():
+            for job, selection in selections.items():
                 try:
                     if job not in rows:
                         raise QueueError(404, 'Job is unavailable in this batch')
                     row = rows[job]
-                    edge = self.schedule_edge(row, edge_id)
-                    if edge is not None:
-                        planned.append((row['ordinal'], job, edge))
+                    edge_id, options = (selection, {}) if isinstance(selection, str) else (selection['edge'], selection['options'])
+                    plan = self.schedule_edge(row, edge_id, options=options)
+                    if plan is not None:
+                        planned.append((row['ordinal'], job, plan))
                 except QueueError as exc:
                     errors[job] = str(exc)
             if errors:
                 raise QueueError(409, 'Correct the selected jobs before scheduling', jobs=errors)
-            for _, job, edge in sorted(planned):
-                self.enqueue(job, edge)
+            for _, job, plan in sorted(planned):
+                self.enqueue(job, *plan)
             return {"status": "accepted", "batch": batch, "jobs": [job for job in rows if job in selections]}
 
         scope = ("POST", "schedule", f"/api/queue/owners/{owner}/batches/{batch}")
@@ -580,34 +582,62 @@ class QueueStore:
             raise QueueError(422, 'Conversion edge unavailable for this input')
         return edge
 
-    def schedule_edge(self, row, edge_id: str, retry: bool = False):
-        if not retry and row['edge'] == edge_id and row['policy'] == POLICY:
-            # An accepted edge is immutable, including after the worker leaves the queue.
+    def validated_options(self, row, edge, options: dict) -> dict:
+        detected = json.loads(row['detected']) if row['detected'] else {}
+        try:
+            return validate_options(edge.options, options, detected.get('characteristics', {}))
+        except ValueError as exc:
+            raise QueueError(422, str(exc)) from None
+
+    def policy_options(self, row, edge) -> str:
+        policy = row['policy']
+        if row['output'] == edge.destination:
+            if policy == POLICY:
+                return ""
+            if policy and policy.startswith(OPTIONS_POLICY):
+                raw = policy.removeprefix(OPTIONS_POLICY)
+                try:
+                    self.validated_options(row, edge, parse_options(raw))
+                except ValueError:
+                    raise QueueError(422, 'Invalid stored conversion options') from None
+                return raw
+        raise QueueError(422, 'Conversion policy is no longer available')
+
+    def schedule_edge(self, row, edge_id: str, retry: bool = False, *, options: dict | None = None):
+        if retry:
+            if (row['expires'] <= self.now() or row['cancel_reason'] is not None
+                    or row['state'] != 'interrupted' or row['retry_used'] or not row['edge']):
+                raise QueueError(409, 'Queue retry unavailable')
+            edge = self.edge_for(row, row['edge'])
+            self.policy_options(row, edge)
+            return edge, row['policy']
+        raw = json.dumps(options, separators=(',', ':'), sort_keys=True) if options else ""
+        policy = OPTIONS_POLICY + raw if raw else POLICY
+        if row['edge'] == edge_id and row['policy'] == policy:
+            # Accepted settings are immutable, including after the worker leaves the queue.
             return None
         if row['expires'] <= self.now() or row['cancel_reason'] is not None:
             raise QueueError(409, 'Queue job is no longer eligible')
-        if retry:
-            if row['state'] != 'interrupted' or row['retry_used'] or not row['edge'] or row['policy'] != POLICY:
-                raise QueueError(409, 'Queue retry unavailable')
-            edge_id = row['edge']
-        elif row['state'] != 'ready':
+        if row['state'] != 'ready':
             raise QueueError(409, 'Queue job is not ready to schedule')
-        return self.edge_for(row, edge_id)
+        edge = self.edge_for(row, edge_id)
+        self.validated_options(row, edge, options or {})
+        return edge, policy
 
-    def enqueue(self, job: str, edge, retry: bool = False) -> None:
+    def enqueue(self, job: str, edge, policy: str, retry: bool = False) -> None:
         queue_order = self.db.execute('UPDATE queue_meta SET enqueue_seq=enqueue_seq+1 WHERE id=1 '
                                       'RETURNING enqueue_seq').fetchone()[0]
         self.db.execute("""UPDATE jobs SET state='queued',edge=?,output=?,policy=?,queued_at=?,queue_order=?,
             retry_used=?,failure=NULL WHERE id=?""",
-            (edge.id, edge.destination, POLICY, self.now(), queue_order, int(retry), job))
+            (edge.id, edge.destination, policy, self.now(), queue_order, int(retry), job))
 
     def schedule(self, owner: str, proof: bytes, job: str, edge_id: str,
-                 retry: bool = False, key: str | None = None) -> dict:
+                 retry: bool = False, key: str | None = None, options: dict | None = None) -> dict:
         def apply():
             row = self.owned_job(owner, proof, job)
-            edge = self.schedule_edge(row, edge_id, retry)
-            if edge is not None:
-                self.enqueue(job, edge, retry)
+            plan = self.schedule_edge(row, edge_id, retry, options=options)
+            if plan is not None:
+                self.enqueue(job, *plan, retry=retry)
             return {"status": "accepted", "job": job}
 
         if key is None:
@@ -616,7 +646,8 @@ class QueueStore:
             receipt = self.job(owner, proof, job)
         else:
             scope = ("POST", "retry" if retry else "schedule", f"/api/queue/owners/{owner}/jobs/{job}")
-            receipt = self.mutate(owner, proof, scope, key, edge_id, apply)
+            selection = {"edge": edge_id, "options": options} if options else edge_id
+            receipt = self.mutate(owner, proof, scope, key, selection, apply)
         self.fault('conversion_scheduled')
         return receipt
 
@@ -822,13 +853,12 @@ class QueueStore:
                     if kind == 'convert':
                         try:
                             edge = self.edge_for(row, row['edge'])
-                            if row['policy'] != POLICY or edge.destination != row['output']:
-                                raise QueueError(422, 'Conversion policy is no longer available')
+                            raw_options = self.policy_options(row, edge)
                         except QueueError:
                             self.terminal(row, 'failed', 'capability_changed')
                             continue
                     else:
-                        edge = None
+                        edge, raw_options = None, ''
                     # Each job in this stage has the same pledge. An owner's next job
                     # cannot fit until charges are released or another owner is considered.
                     if row['owner'] in blocked_owners:
@@ -859,7 +889,8 @@ class QueueStore:
                                     "WHERE id=?", (row['owner'],))
                     self.db.execute("UPDATE queue_meta SET stage=? WHERE id=1", ('convert' if kind == 'probe' else 'probe',))
                     claimed = dict(row) | {'generation': generation, 'kind': kind, 'workspace': workspace,
-                                           'publication': output, 'timeout': timeout, 'selected': edge}
+                                           'publication': output, 'timeout': timeout, 'selected': edge,
+                                           'raw_options': raw_options}
                     break
                 if claimed is not None:
                     break
@@ -912,8 +943,7 @@ class QueueStore:
             raise QueueError(409, 'Conversion is no longer authorized')
         if row['edge'] is not None:
             edge = self.edge_for(row, row['edge'])
-            if row['policy'] != POLICY or row['output'] != edge.destination:
-                raise QueueError(409, 'Conversion capability changed')
+            self.policy_options(row, edge)
 
     def commit_publication(self, job: str, key: str, finished, size: int, digest: str):
         with finished.publication(finished.generation), self.transaction():

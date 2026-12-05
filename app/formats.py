@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .image_formats import ADVANCED_IMAGES
+
 
 @dataclass(frozen=True)
 class FormatSpec:
@@ -18,6 +20,7 @@ class FormatSpec:
 
 
 OUTPUT_LABELS = {
+    **{kind: spec.label for kind, spec in ADVANCED_IMAGES.items()},
     "jpg": "JPG",
     "png": "PNG",
     "webp": "WebP",
@@ -80,7 +83,7 @@ def _image(
         outputs=tuple(
             output for output in IMAGE_OUTPUTS
             if output != slug
-        ),
+        ) + (tuple(ADVANCED_IMAGES) if slug == "png" else ()),
     )
 
 
@@ -99,7 +102,7 @@ def _media(
         outputs=tuple(
             output for output in AUDIO_OUTPUTS + (VIDEO_OUTPUTS if category == "Video" else ())
             if output != slug
-        ),
+        ) + (tuple(ADVANCED_IMAGES) if slug == "png" else ()),
     )
 
 
@@ -157,6 +160,9 @@ FORMAT_SPECS = (
         "Convert an iPhone or iPad photo into a widely compatible image format.",
         ("heic", "heif", "hif"),
     ),
+
+    *(FormatSpec(kind, info.label, "Images", f"Convert a {info.label} image to PNG.",
+                 info.extensions, ("png",)) for kind, info in ADVANCED_IMAGES.items()),
 
     _media(
         "mp3",
@@ -275,7 +281,7 @@ INPUT_FORMATS = {
     for extension in spec.extensions
 }
 
-OUTPUT_ALIASES = {"jpeg": "jpg", "tif": "tiff"}
+OUTPUT_ALIASES = {"jpeg": "jpg", "tif": "tiff", "targa": "tga"}
 
 
 def conversion_for(extension: str, output: str) -> tuple[FormatSpec, str]:

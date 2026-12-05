@@ -16,6 +16,8 @@ from PIL import Image
 from pillow_heif import from_pillow
 from pypdf import PdfReader, PdfWriter
 
+from app.image_formats import ADVANCED_IMAGES
+from app.image_fixtures import advanced_sample, check_image_output
 from app.formats import IMAGE_OUTPUTS
 from app.registry import BY_PAIR, DIRECT_EDGES, PDF_RENDER, name_hint, options_for
 from app.retained_adapters import odt
@@ -59,10 +61,12 @@ def office_seed(kind: str) -> bytes:
 
 
 def fixtures(folder: Path) -> dict:
-    image = Image.new('RGB', (64, 48), 'green')
+    image = Image.new('RGB', (64, 48), (24, 160, 72))
     for kind in IMAGE_OUTPUTS:
         image.save(folder / f'sample.{kind}', format={'jpg': 'JPEG', 'tiff': 'TIFF'}.get(kind, kind.upper()))
     from_pillow(image).save(folder / 'sample.heic')
+    for kind in ADVANCED_IMAGES:
+        (folder / f'sample.{kind}').write_bytes(advanced_sample(kind))
     with wave.open(str(folder / WAV), 'wb') as out:
         out.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
         out.writeframes(bytes(16000))
@@ -105,10 +109,9 @@ def execute(lifetime, parent, source, args):
             elif kind == 'zip':
                 with zipfile.ZipFile(io.BytesIO(raw)) as archive:
                     assert archive.namelist() == ['page-1.png']
-            elif kind in IMAGE_OUTPUTS:
-                with Image.open(io.BytesIO(raw)) as image:
-                    assert image.size == (64, 48)
-        data = None
+            elif kind in IMAGE_OUTPUTS or kind in ADVANCED_IMAGES:
+                check_image_output(raw, args[1], kind)
+        data = raw
     assert hashlib.sha256(source.read_bytes()).hexdigest() == with_source and source.stat().st_ctime_ns == before.st_ctime_ns
     shutil.rmtree(attempt.attempt.path)
     return data
@@ -133,6 +136,18 @@ def exercise_matrix(base: Path, lifetime):
         assert data['format'] == kind and data['status'] == 'identified', data
     for edge in (*DIRECT_EDGES, PDF_RENDER):
         execute(lifetime, base, canonical[edge.source], (edge.operation,edge.source,edge.destination))
+    sequence = isolated / 'sequence'
+    frames = [Image.new('RGB', (64, 48), (0, 0, 210)), Image.new('RGB', (64, 48), (180, 0, 0))]
+    frames[0].save(sequence, 'TIFF', save_all=True, append_images=frames[1:])
+    sequence.chmod(0o400)
+    assert execute(lifetime, base, sequence, ('identify', 'upload', 'json'))['characteristics']['frames'] == 2
+    raw = execute(lifetime, base, sequence, ('convert', 'tiff', 'png', '{"frame":1}'))
+    with Image.open(io.BytesIO(raw)) as image:
+        assert image.getpixel((30, 30)) == (180, 0, 0)
+    excessive = isolated / 'excessive'
+    frames[0].save(excessive, 'TIFF', save_all=True, append_images=[frames[1]] * 64)
+    excessive.chmod(0o400)
+    assert execute(lifetime, base, excessive, ('identify', 'upload', 'json'))['status'] != 'identified'
     silent = isolated / 'silent'
     silent.write_bytes((source_dir / 'silent.mp4').read_bytes())
     silent.chmod(0o400)
@@ -146,5 +161,5 @@ def exercise_matrix(base: Path, lifetime):
         alias_input.chmod(0o400)
         data = execute(lifetime, base, alias_input, ('identify','upload','json'))
         assert data['format'] == name_hint(alias) == kind
-    assert len(DIRECT_EDGES) == 123
-    print('PASS retained matrix 123 direct pairs, PDF rendering, content identification and track exclusion', flush=True)
+    assert len(DIRECT_EDGES) == 123 + 2 * len(ADVANCED_IMAGES)
+    print(f'PASS retained matrix {len(DIRECT_EDGES)} direct pairs, PDF rendering, content identification and track exclusion', flush=True)

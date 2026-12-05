@@ -9,7 +9,7 @@ from .isolation import configure_worker, protect_worker_lifetime
 
 
 def main() -> int:
-    operation, directory, extension, output, parent = sys.argv[1:]
+    operation, directory, extension, output, parent, *options = sys.argv[1:]
     job = Path(directory)
     try:
         protect_worker_lifetime(int(parent))
@@ -19,9 +19,10 @@ def main() -> int:
 
     # Import parsers only after the worker limits and seccomp policy are active.
     from .converters import run_operation
+    from .image_options import parse_options
 
     try:
-        run_operation(operation, job, extension, output)
+        run_operation(operation, job, extension, output, options=parse_options(options[0]) if options else None)
     except OSError as exc:
         return 73 if exc.errno in {errno.ENOSPC, errno.EDQUOT} else 65
     except Exception:

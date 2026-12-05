@@ -16,6 +16,8 @@ from PIL import Image
 from pillow_heif import from_pillow
 from pypdf import PdfReader, PdfWriter
 
+from app.image_formats import ADVANCED_IMAGES
+from image_fixtures import advanced_sample, check_image_output
 from app.formats import FORMAT_SPECS, IMAGE_OUTPUTS, VIDEO_OUTPUTS
 
 BASE_URL = os.getenv("CONVERTATRON_SMOKE_URL")
@@ -88,7 +90,7 @@ def make_document(kind, *, external=""):
 def fixtures():
     docker("mkdir", "-p", FIXTURES)
     data = {}
-    image = Image.new("RGB", (64, 48), "green")
+    image = Image.new("RGB", (64, 48), (24, 160, 72))
     formats = {"jpg": "JPEG", "tiff": "TIFF"}
     for slug in IMAGE_OUTPUTS + ("heic",):
         stream = io.BytesIO()
@@ -97,6 +99,7 @@ def fixtures():
         else:
             image.save(stream, formats.get(slug, slug.upper()))
         data[slug] = stream.getvalue()
+    data.update({kind: advanced_sample(kind) for kind in ADVANCED_IMAGES})
     wav = io.BytesIO()
     with wave.open(wav, "wb") as output:
         output.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
@@ -134,10 +137,7 @@ def fixtures():
 def test_every_direct_pair(fixtures, spec, output):
     result = convert(f"sample.{spec.extensions[0]}", fixtures[spec.slug], output)
     if spec.category == "Images":
-        with Image.open(io.BytesIO(result)) as image:
-            assert image.format == {"jpg": "JPEG", "tiff": "TIFF"}.get(output, output.upper())
-            assert image.size == (64, 48)
-            image.load()
+        check_image_output(result, spec.slug, output)
     elif output == "pdf":
         assert TEXT in " ".join(page.extract_text() for page in PdfReader(io.BytesIO(result)).pages)
     else:
