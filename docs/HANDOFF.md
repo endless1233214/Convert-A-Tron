@@ -1,0 +1,9 @@
+# Convert-A-Tron development handoff
+
+Milestone 004B-4 adds the opt-in batch API and browser workflow. Start with the [batch implementation and qualification](004b-4-batch-workflow.md), then consult the [queue design](004b-queue-architecture.md), [storage and HTTPS setup](004b-2-durable-intake.md), and [supervised execution and recovery](004b-3-background-execution.md). The separate stack starts at exact qualified PR #9 head `273fcefc7575a18341d424bd089d376c459fc48c`. The stacked PR description holds its candidate revision and native qualification run.
+
+The owner NAS preserves the seven previous ZIPs by artifact ID and the offline OCI index in `Convert-A-Tron-artifacts/m004b3-47514597951`. See that directory's `VERIFICATION.md` for hashes and ARM64 attempt mapping. Development continued in a separate Windows checkout when WSL2 stalled. Tests run against the Linux image and disposable mounts. The WSL2 and NAS workspaces and earlier branches are separate.
+
+For local Linux qualification, build an isolated image and pass its tag to `scripts/test_supervision.py`, `scripts/test_queue_store.sh` in both storage modes, and `scripts/test_queue_https.py` with and without `--browser`. The browser mode uses Chromium through Playwright and provisions its own capped tmpfs mounts. The local WSL2 Docker run reported Landlock ABI 3 and passed the retained-input inode-binding canary. See the [native workflow](../.github/workflows/publish-container.yml) for the complete gates.
+
+Resume with 004B-5 after independent and owner review. It covers actual TrueNAS and Dockge install, edit, restart, upgrade, rollback and uninstall, dataset-specific quota enforcement, VM hard-shutdown recovery with operator approval, extended ARM64 endurance, actual multi-gigabyte conversions and downloads, and final release qualification. [Qualification plan](004b-queue-qualification.md)

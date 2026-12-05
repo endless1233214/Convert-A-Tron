@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Convert-A-Tron — Batch conversion</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/batch.css">
+  <script src="/static/batch.js" defer></script>
+</head>
+<body>
+  <main class="batch-app" data-max-files="$max_files" data-max-file="$max_file"
+        data-max-request="$max_request" data-upload-timeout="$upload_timeout">
+    <header class="hero">
+      <div>
+        <h1>Convert-A-Tron</h1>
+        <p>Identify files on your server, choose the outputs you need, and download each result when it’s ready.</p>
+      </div>
+      <div class="lock" aria-hidden="true">🔒<small>Processed locally</small></div>
+    </header>
+
+    <div class="batch-layout">
+      <div class="batch-sidebar">
+        <form id="batch-upload" class="card batch-drop">
+          <h2>Add files</h2>
+          <p id="batch-limits">Drop up to $max_files files here or choose them below. Up to $max_file MiB per file and $max_request MiB per upload.</p>
+          <label for="batch-files">Files to identify</label>
+          <input type="file" id="batch-files" name="files" multiple aria-describedby="batch-limits">
+          <ul id="batch-staged" class="batch-staged" hidden></ul>
+          <button type="submit" id="batch-submit" disabled>Upload and identify</button>
+          <button type="button" id="upload-stop" class="batch-secondary" hidden>Stop upload</button>
+          <progress id="upload-progress" aria-label="Upload progress" hidden></progress>
+        </form>
+
+        <section class="card" aria-labelledby="history-title">
+          <div class="batch-heading">
+            <h2 id="history-title">Batch history</h2>
+            <button id="history-refresh" type="button" class="batch-secondary">Refresh</button>
+          </div>
+          <p id="history-empty">Recent batches from this browser appear here.</p>
+          <ul id="batch-history" class="batch-history"></ul>
+        </section>
+      </div>
+
+      <section id="batch-current" aria-labelledby="current-title">
+        <div class="card" id="batch-empty">
+          <h2 id="current-title">Conversions</h2>
+          <p>Upload files or open a batch from your history.</p>
+        </div>
+        <div class="card batch-controls" id="batch-controls" hidden>
+          <div class="batch-heading">
+            <h2 tabindex="-1" id="batch-title">Batch conversions</h2>
+            <button type="button" id="cancel-batch" class="batch-secondary">Cancel pending files</button>
+          </div>
+          <p id="batch-summary" role="status"></p>
+          <div id="batch-choices" hidden>
+            <div class="batch-shared">
+              <div>
+                <label for="shared-output">Shared output</label>
+                <select id="shared-output"></select>
+              </div>
+              <button type="button" id="apply-output" class="batch-secondary" disabled>Apply to compatible files</button>
+            </div>
+            <p id="shared-note"></p>
+            <button type="button" id="schedule-batch" disabled>Convert selected files</button>
+          </div>
+        </div>
+        <ul id="batch-jobs" class="batch-jobs"></ul>
+      </section>
+    </div>
+    <p id="batch-feedback" class="batch-feedback" role="status" aria-live="polite" hidden></p>
+    <noscript><p>Enable JavaScript to manage batches in this browser.</p></noscript>
+  </main>
+</body>
+</html>

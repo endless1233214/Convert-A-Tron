@@ -10,6 +10,7 @@ import anyio
 from fastapi import HTTPException
 
 from .jobs import Job
+from .queue_progress import read_media_time
 from .queue_publication import publish_candidate
 from .queue_storage import MIB, verify_input
 from .queue_store import QueueError
@@ -33,6 +34,13 @@ class QueueRunner:
         self.store = store
         self.wake = asyncio.Event()
         self.stopping = False
+        self.status = None
+
+    def decorate_status(self, job: dict) -> None:
+        if job["state"] == "running" and self.status is not None and self.status["id"] == job["id"]:
+            job["phase"] = self.status["phase"]
+            if self.status["media_time_ms"] is not None:
+                job["media_time_ms"] = self.status["media_time_ms"]
 
     def notify(self) -> None:
         self.wake.set()
@@ -50,7 +58,10 @@ class QueueRunner:
                         raise
                     claim = None
                 if claim is not None:
-                    await self.execute(claim)
+                    try:
+                        await self.execute(claim)
+                    finally:
+                        self.status = None
                     continue
                 with anyio.move_on_after(2):
                     await self.wake.wait()
@@ -86,12 +97,26 @@ class QueueRunner:
             self.store.lifetime, 'app.retained_worker:run', claim['timeout'], arguments=arguments,
             output_limit_mb=self.store.result_limit // MIB, input_identity=input_identity))
         self.store.fault('attempt_launched')
+        if route is not None:
+            self.status = {"id": job, "phase": "converting", "media_time_ms": None}
         waiter = asyncio.create_task(asyncio.to_thread(running.wait))
+        next_sweep = self.store.monotonic() + 2
         try:
             while not waiter.done():
                 self.wake.clear()
                 if self.stopping or await self.store.call(self.store.check_claim, job, generation, critical=True):
                     await anyio.to_thread.run_sync(running.cancel)
+                if self.store.monotonic() >= next_sweep:
+                    try:
+                        await self.store.call(self.store.sweep, critical=True)
+                    except sqlite3.Error as exc:
+                        if (getattr(exc, 'sqlite_errorcode', 0) & 255) != sqlite3.SQLITE_FULL:
+                            raise
+                    next_sweep = self.store.monotonic() + 2
+                if route is not None and route.engine == "media.ffmpeg":
+                    sample = await anyio.to_thread.run_sync(read_media_time, attempt.path)
+                    if sample is not None and sample > (self.status["media_time_ms"] or 0):
+                        self.status["media_time_ms"] = sample
                 notification = asyncio.create_task(self.wake.wait())
                 try:
                     await asyncio.wait((waiter, notification), timeout=0.25, return_when=asyncio.FIRST_COMPLETED)
@@ -124,6 +149,7 @@ class QueueRunner:
                 return
             await self.settle(claim, detected=detected)
             return
+        self.status = {"id": claim["id"], "phase": "finalizing", "media_time_ms": None}
         try:
             await publish_candidate(self.store, claim['id'], claim['publication'], finished, route.destination)
         except (OSError, ValueError, RuntimeError, HTTPException, QueueError) as exc:

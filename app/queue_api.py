@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import ipaddress
+import json
 import os
 import re
 import sqlite3
@@ -21,7 +22,7 @@ from . import config
 from .queue_download import retained_download
 from .queue_runner import QueueRunner
 from .queue_storage import QueueMounts, assert_regular, private_file, sync_directory
-from .queue_store import PROOF, QueueError, QueueStore, proof_digest, sqlite_error
+from .queue_store import MAX_OWNER_JOBS, PROOF, QueueError, QueueStore, proof_digest, sqlite_error
 from .recovery_fence import _identifier
 from .supervision import require_container_foreground
 from .uploads import BoundedMultipart, DiskPart, UploadLimit, files_for, upload_name
@@ -29,6 +30,7 @@ from .uploads import BoundedMultipart, DiskPart, UploadLimit, files_for, upload_
 PREFIX = "/api/queue"
 COOKIE_PREFIX = "__Host-catq-"
 KEY = re.compile(r"[A-Za-z0-9_-]{16,64}")
+EDGE_ID = re.compile(r"[a-z0-9.-]{1,64}")
 HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 router = APIRouter(prefix=PREFIX, include_in_schema=False)
 _transport_configured = False
@@ -82,7 +84,7 @@ class QueueOrigin:
         if (not secure or origin and origin != self.origin
                 or site and site not in {"same-origin", "none"}):
             raise QueueError(403, "Queue origin is not authorized")
-        if request.method != "GET" and (origin != self.origin or header(request, "x-queue-request") != "1"):
+        if request.method not in {"GET", "HEAD"} and (origin != self.origin or header(request, "x-queue-request") != "1"):
             raise QueueError(403, "Queue mutation requires a same-origin request")
 
 
@@ -99,8 +101,6 @@ def credentials(request: Request) -> dict[str, bytes]:
         if not _identifier(owner) or not PROOF.fullmatch(proof) or owner in verified:
             raise QueueError(400, "Ambiguous queue credentials")
         verified[owner] = proof_digest(owner, proof)
-        if len(verified) > 8:
-            raise QueueError(431, "Too many queue sessions")
     return verified
 
 
@@ -111,11 +111,53 @@ def proof_for(request: Request, owner: str) -> bytes:
     return proof
 
 
-def identify_request(request: Request, owner: str) -> tuple[str, str]:
+def mutation_key(request: Request, *, required: bool = True) -> str | None:
     key = header(request, "idempotency-key")
+    if not key and not required:
+        return None
     if not KEY.fullmatch(key):
         raise QueueError(400, "Supply a bounded Idempotency-Key header")
-    return f"{PREFIX}/owners/{owner}/batches", key
+    return key
+
+
+def status_response(request: Request, body: dict) -> Response:
+    response = result(body)
+    epoch = request.app.state.queue.lifetime.epoch.encode("ascii")
+    etag = '"' + hashlib.sha256(epoch + b":" + response.body).hexdigest() + '"'
+    if any(value.strip().removeprefix("W/") in (etag, "*")
+           for value in header(request, "if-none-match").split(",")):
+        return Response(status_code=304, headers=HEADERS | {"ETag": etag})
+    response.headers["ETag"] = etag
+    return response
+
+
+async def batch_selections(request: Request) -> dict[str, str]:
+    if header(request, "content-type").partition(";")[0].strip().lower() != "application/json":
+        raise QueueError(415, "Use a JSON job-to-edge selection")
+    raw = bytearray()
+    try:
+        async with asyncio.timeout(5):
+            async for chunk in request.stream():
+                if len(raw) + len(chunk) > 2048:
+                    raise QueueError(413, "Batch selection exceeds its size limit")
+                raw.extend(chunk)
+
+        def unique(entries):
+            mapping = dict(entries)
+            if len(entries) != len(mapping):
+                raise ValueError("Duplicate selection")
+            return mapping
+
+        selections = json.loads(raw, object_pairs_hook=unique)
+    except (ValueError, RecursionError, ClientDisconnect):
+        raise QueueError(400, "Invalid job-to-edge selection") from None
+    except TimeoutError:
+        raise QueueError(408, "Batch selection timed out") from None
+    if (not isinstance(selections, dict) or not 1 <= len(selections) <= MAX_OWNER_JOBS
+            or any(not _identifier(job) or not isinstance(edge, str) or not EDGE_ID.fullmatch(edge)
+                   for job, edge in selections.items())):
+        raise QueueError(400, "Supply a bounded map of job IDs to edge IDs")
+    return selections
 
 
 class HashingPart(DiskPart):
@@ -199,36 +241,44 @@ def seal_parts(store: QueueStore, operation: str, parts: list[HashingPart], name
     return rows
 
 
+def clear_stale(response: Response, stale: list[str]) -> None:
+    for owner in stale:
+        response.delete_cookie(COOKIE_PREFIX + owner, secure=True, httponly=True, samesite="strict", path="/")
+
+
 @router.post("/sessions")
 async def create_session(request: Request):
-    if len(credentials(request)) >= 4:
-        raise QueueError(429, "Reuse an existing queue session")
-    owner, proof, expires = await request.app.state.queue.call(request.app.state.queue.create_owner)
-    response = result({"owner": owner, "expires": expires}, 201)
-    response.set_cookie(COOKIE_PREFIX + owner, proof, secure=True, httponly=True, samesite="strict", path="/")
+    store = request.app.state.queue
+    owners, stale = await store.call(store.browser_sessions, credentials(request))
+    if len(owners) >= 4:
+        response = result({"detail": "Reuse an existing queue session"}, 429)
+    else:
+        try:
+            owner, proof, expires = await store.call(store.create_owner)
+        except QueueError as exc:
+            response = error_response(exc)
+        else:
+            response = result({"owner": owner, "expires": expires}, 201)
+            response.set_cookie(COOKIE_PREFIX + owner, proof, secure=True, httponly=True, samesite="strict", path="/")
+    clear_stale(response, stale)
     return response
 
 
 @router.get("/sessions")
 async def sessions(request: Request):
     store = request.app.state.queue
-    owners = []
-    for owner, digest in credentials(request).items():
-        try:
-            await store.call(store.authorize, owner, digest)
-        except QueueError as exc:
-            if exc.status != 404:
-                raise
-        else:
-            owners.append(owner)
-    return result({"owners": owners})
+    owners, stale = await store.call(store.browser_sessions, credentials(request))
+    response = result({"owners": owners})
+    clear_stale(response, stale)
+    return response
 
 
 @router.post("/owners/{owner}/batches")
 async def intake(request: Request, owner: str):
     store = request.app.state.queue
     proof = proof_for(request, owner)
-    target, key = identify_request(request, owner)
+    target = f"{PREFIX}/owners/{owner}/batches"
+    key = mutation_key(request)
     sizes = (header(request, "x-file-count"), header(request, "content-length"))
     if any(not value or not value.isascii() or not value.isdecimal() or len(value) > 12 for value in sizes):
         raise QueueError(400, "Supply Content-Length and X-File-Count")
@@ -277,29 +327,68 @@ async def intake(request: Request, owner: str):
 async def operation_status(request: Request, owner: str):
     store = request.app.state.queue
     proof = proof_for(request, owner)
-    target, key = identify_request(request, owner)
-    if (header(request, "x-operation-method") != "POST" or header(request, "x-operation-kind") != "intake"
-            or header(request, "x-operation-target") != target):
+    key = mutation_key(request)
+    method = header(request, "x-operation-method")
+    kind = header(request, "x-operation-kind")
+    target = header(request, "x-operation-target")
+    base = f"{PREFIX}/owners/{owner}"
+    if (method, kind, target) == ("POST", "intake", base + "/batches"):
+        return result(await store.call(store.operation, owner, proof, target, key))
+    selector = re.fullmatch(re.escape(base) + r"/(jobs|batches)/([a-f0-9]{32})", target)
+    allowed = {"jobs": {("POST", "schedule"), ("POST", "retry"), ("POST", "cancel"), ("DELETE", "result")},
+               "batches": {("POST", "schedule"), ("POST", "cancel")}}
+    if selector is None or (method, kind) not in allowed[selector[1]]:
         raise QueueError(404, "Queue record unavailable")
-    return result(await store.call(store.operation, owner, proof, target, key))
+    return result(await store.call(store.mutation, owner, proof, (method, kind, target), key))
 
 
 @router.get("/owners/{owner}/batches/{batch}")
 async def batch_status(request: Request, owner: str, batch: str):
     store = request.app.state.queue
-    return result(await store.call(store.batch, owner, proof_for(request, owner), batch))
+    body = await store.call(store.batch, owner, proof_for(request, owner), batch)
+    for job in body["jobs"]:
+        request.app.state.queue_runner.decorate_status(job)
+    return status_response(request, body)
 
 
 @router.get('/owners/{owner}/batches')
 async def list_batches(request: Request, owner: str):
     store = request.app.state.queue
-    return result({'batches': await store.call(store.batches, owner, proof_for(request, owner))})
+    return status_response(request, {'batches': await store.call(store.batches, owner, proof_for(request, owner))})
+
+
+@router.get('/owners/{owner}/batches/{batch}/preview')
+async def preview(request: Request, owner: str, batch: str):
+    store = request.app.state.queue
+    return status_response(request, await store.call(store.preview, owner, proof_for(request, owner), batch))
+
+
+@router.post('/owners/{owner}/batches/{batch}/schedule')
+async def schedule_batch(request: Request, owner: str, batch: str):
+    proof, key = proof_for(request, owner), mutation_key(request)
+    selections = await batch_selections(request)
+    store = request.app.state.queue
+    receipt = await store.call(store.schedule_batch, owner, proof, batch, selections, key)
+    request.app.state.queue_runner.notify()
+    return result(receipt, 202)
+
+
+@router.post('/owners/{owner}/batches/{batch}/cancel')
+async def cancel_batch(request: Request, owner: str, batch: str):
+    if header(request, "content-length") not in ("", "0") or header(request, "transfer-encoding"):
+        raise QueueError(400, "Batch cancellation expects an empty request")
+    store = request.app.state.queue
+    receipt = await store.call(store.cancel_batch, owner, proof_for(request, owner), batch, mutation_key(request))
+    request.app.state.queue_runner.notify()
+    return result(receipt, 202)
 
 
 @router.get('/owners/{owner}/jobs/{job}')
 async def job_status(request: Request, owner: str, job: str):
     store = request.app.state.queue
-    return result(await store.call(store.job, owner, proof_for(request, owner), job))
+    body = await store.call(store.job, owner, proof_for(request, owner), job)
+    request.app.state.queue_runner.decorate_status(body)
+    return status_response(request, body)
 
 
 @router.post('/owners/{owner}/jobs/{job}/schedule')
@@ -308,9 +397,10 @@ async def schedule(request: Request, owner: str, job: str):
     store = request.app.state.queue
     retry = request.url.path.endswith('/retry')
     edge = header(request, 'x-conversion-edge')
-    if (not retry and not re.fullmatch(r'[a-z0-9.-]{1,64}', edge)) or (retry and edge):
+    if (not retry and not EDGE_ID.fullmatch(edge)) or (retry and edge):
         raise QueueError(400, 'Supply one conversion edge when scheduling')
-    dto = await store.call(store.schedule, owner, proof_for(request, owner), job, edge, retry)
+    dto = await store.call(store.schedule, owner, proof_for(request, owner), job, edge, retry,
+                           mutation_key(request, required=False))
     request.app.state.queue_runner.notify()
     return result(dto, 202)
 
@@ -325,7 +415,7 @@ async def stream_result(request: Request, owner: str, job: str):
 @router.delete('/owners/{owner}/jobs/{job}/result', status_code=204)
 async def delete_result(request: Request, owner: str, job: str):
     store = request.app.state.queue
-    await store.call(store.delete_result, owner, proof_for(request, owner), job)
+    await store.call(store.delete_result, owner, proof_for(request, owner), job, mutation_key(request, required=False))
     request.app.state.queue_runner.notify()
     return Response(status_code=204, headers=HEADERS)
 
@@ -333,7 +423,7 @@ async def delete_result(request: Request, owner: str, job: str):
 @router.post("/owners/{owner}/jobs/{job}/cancel", status_code=204)
 async def cancel(request: Request, owner: str, job: str):
     store = request.app.state.queue
-    await store.call(store.cancel, owner, proof_for(request, owner), job)
+    await store.call(store.cancel, owner, proof_for(request, owner), job, mutation_key(request, required=False))
     request.app.state.queue_runner.notify()
     return Response(status_code=204, headers=HEADERS)
 
@@ -345,6 +435,13 @@ async def revoke(request: Request, owner: str):
     request.app.state.queue_runner.notify()
     response = Response(status_code=204, headers=HEADERS)
     response.delete_cookie(COOKIE_PREFIX + owner, secure=True, httponly=True, samesite="strict", path="/")
+    return response
+
+
+def error_response(error: QueueError) -> JSONResponse:
+    response = result({"detail": str(error), **error.details}, error.status)
+    if error.status in (429, 503):
+        response.headers["Retry-After"] = "2"
     return response
 
 
@@ -360,7 +457,8 @@ class QueueBoundary:
         state = request.app.state
         queue = getattr(state, "queue", None)
         path = scope["path"].removeprefix(scope.get("root_path", ""))
-        if path != PREFIX and not path.startswith(PREFIX + "/"):
+        browser_page = path == "/" and queue is not None
+        if not browser_page and path != PREFIX and not path.startswith(PREFIX + "/"):
             if queue is not None:
                 from .jobs import STAGED_PATHS, UPLOAD_PATHS
                 if path in UPLOAD_PATHS or (scope["method"], path) in STAGED_PATHS:
@@ -376,10 +474,10 @@ class QueueBoundary:
             state.queue_origin.validate(request)
             await self.app(scope, receive, send)
         except QueueError as exc:
-            await result({"detail": str(exc)}, exc.status)(scope, receive, send)
+            await error_response(exc)(scope, receive, send)
         except sqlite3.Error as exc:
             error = sqlite_error(exc)
-            await result({"detail": str(error)}, error.status)(scope, receive, send)
+            await error_response(error)(scope, receive, send)
 
 
 @asynccontextmanager

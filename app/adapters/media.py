@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from .. import config
 from ..formats import AUDIO_OUTPUTS
+from ..queue_progress import MediaProgress
 from .common import run
 
 DEMUXERS = {"m4a": "mov", "mp4": "mov", "mov": "mov", "mkv": "matroska", "webm": "matroska"}
@@ -39,7 +40,8 @@ def ebml_doc_type(head: bytes) -> str | None:
     return None
 
 
-def convert(source: Path, destination: Path, input_format: str, output_format: str) -> None:
+def convert(source: Path, destination: Path, input_format: str, output_format: str, *,
+            report_progress: bool = False) -> None:
     arguments = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-n",
                  "-protocol_whitelist", "file,pipe", "-f", DEMUXERS.get(input_format, input_format),
                  "-max_alloc", str(128 * config.MIB), "-threads", "2", "-i", str(source),
@@ -51,4 +53,8 @@ def convert(source: Path, destination: Path, input_format: str, output_format: s
         video, audio = VIDEO_CODECS[output_format]
         arguments.extend(["-map", "0:V:0", "-map", "0:a:0?", "-c:v", video, "-pix_fmt",
                           "yuv420p", "-threads", "2", "-c:a", audio])
-    run([*arguments, str(destination)])
+    if report_progress:
+        arguments.extend(["-nostats", "-stats_period", "0.5", "-progress", "pipe:2"])
+        run([*arguments, str(destination)], observe=MediaProgress(destination.parent))
+    else:
+        run([*arguments, str(destination)])

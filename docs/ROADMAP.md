@@ -33,7 +33,7 @@ Use independently bounded upload admission, staged storage and worker scheduling
 
 Design restart-safe authorized job records, fair scheduling, bounded batch fan-out, progress and cancellation on top of the storage and sandbox primitives. Reuse existing direct edges rather than introducing automatic chaining. Evaluate descendant reaping across service failure and fault recovery on the deployment target before making long-running jobs persistent. The [queue architecture decision record](004b-queue-architecture.md) is the proposed design checkpoint, with [API and scheduling](004b-queue-api-and-limits.md) and [implementation and qualification](004b-queue-qualification.md).
 
-004B-3 adds supervised single-workspace identification, direct conversion and retained downloads. Independent review precedes 004B-4 batch UX and 004B-5 full endurance and final qualification. Actual TrueNAS and Dockge lifecycle, multi-gigabyte conversion and streaming, long ARM64 endurance, and final main-revision release qualification remain open. [004B-3 checkpoint](004b-3-background-execution.md)
+004B-3 adds supervised single-workspace identification, direct conversion and retained downloads. 004B-4 adds the [batch API and browser workflow](004b-4-batch-workflow.md). The [development handoff](HANDOFF.md) tracks 004B-5. Actual TrueNAS and Dockge lifecycle, multi-gigabyte conversion and streaming, long ARM64 endurance, and final main-revision release qualification remain open. [004B-3 checkpoint](004b-3-background-execution.md)
 
 ## Later · Capability expansion
 

@@ -28,7 +28,11 @@ def run_operation(operation: str, job: Path, extension: str, output: str, *, ret
         edge = BY_PAIR.get((extension, output))
         if edge is None or edge.operation != operation or not edge.usable(same_content(source, extension)):
             raise ValueError("Unsupported conversion")
-        ENGINES[edge.engine].load().convert(source, destination, extension, output)
+        adapter = ENGINES[edge.engine].load()
+        if retained is not None and edge.engine == "media.ffmpeg":
+            adapter.convert(source, destination, extension, output, report_progress=True)
+        else:
+            adapter.convert(source, destination, extension, output)
         features = same_content(destination, output)
         if edge.engine == "media.ffmpeg" and not all(features.get(key) is True for key in edge.requires):
             raise ValueError("Output does not contain the expected tracks")

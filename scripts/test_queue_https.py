@@ -11,10 +11,12 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import ExitStack, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+MAX_REQUEST = 2 * 1024 * 1024
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/mWQAAAAASUVORK5CYII=')
 
 
@@ -27,33 +29,72 @@ class Proxy(BaseHTTPRequestHandler):
     upstream = 0
     host = ''
 
+    drop_schedule = False
+    dropped_schedule = threading.Event()
+    break_upload = False
+    interrupted_upload = threading.Event()
+    last_upload_length = 0
+
+    def handle(self):
+        with suppress(ConnectionError, ssl.SSLEOFError):
+            super().handle()
+
     def relay(self):
+        cls = type(self)
         length = int(self.headers.get('Content-Length', '0'))
-        assert 0 <= length <= 2 * 1024 * 1024
-        data = self.rfile.read(length) if length else None
-        headers = {key: value for key,value in self.headers.items()
+        if length > MAX_REQUEST:
+            self.send_response(413)
+            self.send_header('Content-Length', '0')
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            self.close_connection = True
+            return
+        headers = {key: value for key, value in self.headers.items()
                    if not key.lower().startswith('x-forwarded-') and key.lower() not in ('host','connection','forwarded')}
-        conn = http.client.HTTPConnection('127.0.0.1', self.upstream, timeout=10)
+        intake = self.command == 'POST' and self.path.endswith('/batches')
+        if intake:
+            cls.last_upload_length = length
+        break_upload = intake and cls.break_upload
+        cls.break_upload = cls.break_upload and not break_upload
+        conn = http.client.HTTPConnection('127.0.0.1', self.upstream, timeout=20)
+
+        def chunks():
+            remaining = length
+            while remaining:
+                block = self.rfile.read(min(remaining, 16 * 1024))
+                if not block:
+                    raise ConnectionError('Client closed the upload')
+                remaining -= len(block)
+                yield block
+                if break_upload:
+                    cls.interrupted_upload.set()
+                    raise ConnectionError('Fixture disconnected after a partial upload')
+
         try:
-            conn.request(self.command, self.path, body=data, headers=headers | {
+            conn.request(self.command, self.path, body=chunks() if length else None, headers=headers | {
                 'Host': self.host, 'X-Forwarded-Host': self.host, 'X-Forwarded-Proto': 'https',
             })
-            try:
-                response = conn.getresponse()
-            except (OSError,http.client.HTTPException):
+            response = conn.getresponse()
+            if (cls.drop_schedule and self.command == 'POST' and self.path.endswith('/schedule')
+                    and response.status == 202):
+                cls.drop_schedule = False
+                cls.dropped_schedule.set()
+                # The upstream accepted the request. Only its response is lost at the proxy.
                 self.send_response(502)
-                self.send_header('Content-Length','0')
+                self.send_header('Content-Length', '0')
                 self.end_headers()
                 return
             self.send_response(response.status)
-            for key,value in response.getheaders():
+            for key, value in response.getheaders():
                 if key.lower() not in ('connection','transfer-encoding','server','date'):
-                    self.send_header(key,value)
-            if response.getheader('Content-Length') is None:
+                    self.send_header(key, value)
+            if response.getheader('Content-Length') is None and response.status != 304:
                 self.send_header('Content-Length','0')
             self.end_headers()
             while block := response.read(65536):
                 self.wfile.write(block)
+        except (OSError, http.client.HTTPException):
+            self.close_connection = True
         finally:
             conn.close()
 
@@ -63,7 +104,22 @@ class Proxy(BaseHTTPRequestHandler):
         pass
 
 
-def exercise(image: str, mount_source=False):
+def persistent_tmpfs(image, token, stack, sizes):
+    flags = []
+    for role, size in sizes:
+        name = f'{token}-{role.lower()}'
+        docker('volume', 'create', '--driver', 'local', '--opt', 'type=tmpfs', '--opt', 'device=tmpfs',
+               '--opt', f'o=size={size}m,nr_inodes=384,uid=568,gid=568,mode=0700', name)
+        stack.callback(docker, 'volume', 'rm', name)
+        flags += ['--mount', f'type=volume,src={name},dst=/queue-{role.lower()},volume-nocopy']
+    keeper = token + '-mounts'
+    docker('run', '--detach', '--name', keeper, '--pull=never', '--network=none', '--read-only',
+           '--cap-drop=ALL', '--security-opt=no-new-privileges', *flags, image, '/bin/sleep', '600')
+    stack.callback(docker, 'rm', '-f', keeper)
+    return flags
+
+
+def exercise(image: str, mount_source=False, browser=False):
     temp = tempfile.TemporaryDirectory(prefix='cat-queue-https-')
     root = Path(temp.name)
     token = f'cat-queue-https-{uuid.uuid4().hex[:12]}'
@@ -78,23 +134,33 @@ def exercise(image: str, mount_source=False):
     tls.load_cert_chain(cert,key)
     server.socket = tls.wrap_socket(server.socket, server_side=True)
     thread = None
+    mounts = ExitStack()
     try:
         docker('network','create',token)
         gateway = docker('network','inspect','--format={{(index .IPAM.Config 0).Gateway}}',token)
         command = ['run','--detach','--name',token,'--pull=never','--network',token,
                    '--publish','127.0.0.1::8080','--read-only','--cap-drop=ALL','--pids-limit=64',
                    '--security-opt=no-new-privileges','--memory=768m']
-        for role,size in (('CONTROL',96),('DATA',96),('WORKSPACE',16)):
+        sizes = (('CONTROL', 96), ('DATA', 96), ('WORKSPACE', 16))
+        if browser:
+            command.extend(persistent_tmpfs(image, token, mounts, sizes))
+        for role, size in sizes:
             path = '/queue-' + role.lower()
-            command += ['--tmpfs',f'{path}:size={size}m,nr_inodes=384,uid=568,gid=568,mode=0700',
-                        '--env',f'QUEUE_{role}_DIR={path}','--env',f'QUEUE_{role}_LIMIT_MB={size}']
-        command += ['--env','QUEUE_WORKSPACE_INODES=512','--env','QUEUE_MODE=tmpfs','--env','QUEUE_INITIALIZE=1',
-                    '--env',f'QUEUE_ORIGIN={origin}','--env',f'QUEUE_TRUSTED_PROXIES={gateway}',
-                    '--env','QUEUE_LISTEN_HOST=0.0.0.0','--env','MAX_REQUEST_MB=2','--env','MAX_UPLOAD_MB=1']
+            if not browser:
+                command += ['--tmpfs', f'{path}:size={size}m,nr_inodes=384,uid=568,gid=568,mode=0700']
+            command += ['--env', f'QUEUE_{role}_DIR={path}', '--env', f'QUEUE_{role}_LIMIT_MB={size}']
+        command += ['--env', 'QUEUE_WORKSPACE_INODES=512', '--env', 'QUEUE_MODE=tmpfs',
+                    '--env', f'QUEUE_ORIGIN={origin}', '--env', f'QUEUE_TRUSTED_PROXIES={gateway}',
+                    '--env', 'QUEUE_LISTEN_HOST=0.0.0.0', '--env', 'MAX_REQUEST_MB=2', '--env', 'MAX_UPLOAD_MB=1']
         if mount_source:
-            command += ['--mount',f'type=bind,src={ROOT / "app"},dst=/app/app,readonly']
-        docker(*command,image,'python','-m','app.queue_entry')
-        Proxy.upstream = int(docker('port',token,'8080/tcp').rsplit(':',1)[1])
+            command += ['--mount', f'type=bind,src={ROOT / "app"},dst=/app/app,readonly']
+
+        def start(initialize):
+            bootstrap = ['--env', 'QUEUE_INITIALIZE=1'] if initialize else []
+            docker(*command, *bootstrap, image, 'python', '-m', 'app.queue_entry')
+            Proxy.upstream = int(docker('port', token, '8080/tcp').rsplit(':', 1)[1])
+
+        start(True)
         Proxy.host = proxy_host
         thread = threading.Thread(target=server.serve_forever,daemon=True)
         thread.start()
@@ -109,16 +175,28 @@ def exercise(image: str, mount_source=False):
             finally:
                 conn.close()
 
-        for _ in range(80):
-            try:
-                code,_,_ = call('GET','/health')
-                if code == 200:
-                    break
-            except (OSError,http.client.HTTPException):
-                pass
-            time.sleep(0.15)
-        else:
+        def healthy():
+            for _ in range(80):
+                try:
+                    if call('GET', '/health')[0] == 200:
+                        return
+                except (OSError, http.client.HTTPException):
+                    pass
+                time.sleep(0.15)
             raise RuntimeError('Queue HTTPS fixture did not become healthy')
+
+        def restart():
+            docker('stop', '-t', '18', token)
+            assert docker('inspect', '--format={{.State.ExitCode}}', token) in {'0', '143'}
+            docker('rm', token)
+            start(False)
+            healthy()
+
+        healthy()
+        if browser:
+            from test_queue_browser import exercise_browser
+            exercise_browser(image, origin, restart, Proxy)
+            return
         code,headers,data = call('POST','/api/queue/sessions',mutating)
         assert code == 201,(code,data)
         owner = json.loads(data)['owner']
@@ -152,7 +230,8 @@ def exercise(image: str, mount_source=False):
         assert call('GET',job+'/result')[0] == 404
         print('PASS real HTTPS reverse proxy, cookie ownership and retained attachment stream')
     except BaseException:
-        print(docker('logs',token),file=sys.stderr)
+        with suppress(RuntimeError):
+            print(docker('logs', token), file=sys.stderr)
         raise
     finally:
         if thread is not None:
@@ -161,8 +240,9 @@ def exercise(image: str, mount_source=False):
         server.server_close()
         subprocess.run(['docker','rm','-f',token],capture_output=True,timeout=30)
         subprocess.run(['docker','network','rm',token],capture_output=True,timeout=30)
+        mounts.close()
         temp.cleanup()
 
 
 if __name__=='__main__':
-    exercise(sys.argv[1],sys.argv[2:]==['--mount-current-source'])
+    exercise(sys.argv[1], '--mount-current-source' in sys.argv[2:], '--browser' in sys.argv[2:])

@@ -66,8 +66,12 @@ provision bootstrap
 run init-failure
 provision migration
 run migration
+provision migration-v2
+run migration-v2
 provision background
 run background
+provision batch
+run batch
 if [[ $mode == disk ]]; then
     for point in probe:execution_claimed probe:attempt_committed conversion_scheduled attempt_before_launch \
                  attempt_launched attempt_reaped output_validated output_copied output_file_synced output_directory_synced \
