@@ -1,4 +1,16 @@
-FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+ARG UBUNTU_IMAGE=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+FROM $UBUNTU_IMAGE AS ffmpeg-build
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl gnupg gpgv make gcc libc6-dev pkg-config nasm xz-utils \
+    zlib1g-dev libbz2-dev liblzma-dev libmp3lame-dev libvorbis-dev libopus-dev \
+    libx264-dev libvpx-dev libdav1d-dev libaom-dev libx265-dev libopenjp2-7-dev libwebp-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+COPY scripts/build-ffmpeg.sh /usr/local/src/
+RUN sh /usr/local/src/build-ffmpeg.sh
+
+FROM $UBUNTU_IMAGE
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -9,10 +21,14 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # not the Ubuntu base's unused Pebble service manager.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 python3-venv libseccomp2 tini \
-    ffmpeg libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress \
+    libaom3 libdav1d7 libmp3lame0 libvorbisenc2 libopus0 libx264-165 libvpx12 \
+    libx265-215 libopenjp2-7 libwebpmux3 libwebp7 \
+    libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress \
     poppler-utils ca-certificates fonts-dejavu-core \
     && rm -f /usr/bin/pebble \
     && rm -rf /var/lib/apt/lists/*
+COPY --from=ffmpeg-build /opt/ffmpeg /opt/ffmpeg
+RUN ln -s /opt/ffmpeg/bin/ffmpeg /opt/ffmpeg/bin/ffprobe /usr/bin/
 WORKDIR /app
 COPY requirements.txt .
 RUN python3 -m venv /opt/venv \

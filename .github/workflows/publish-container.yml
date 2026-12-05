@@ -86,6 +86,11 @@ jobs:
           test "$expected" = "$actual"
           printf 'Linux %s candidate: `%s` from `%s`\n' "$ARCH" "$actual" "$revision" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Verify FFmpeg binaries and shared libraries
+        run: |
+          docker run -i --rm --pull never --network none --entrypoint python "convert-a-tron:qualified-$ARCH" \
+            - < scripts/check_ffmpeg_runtime.py > evidence/ffmpeg-runtime.json
+
       - name: Set up Trivy
         uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
         with:
@@ -104,7 +109,16 @@ jobs:
             --output "$RUNNER_TEMP/scan-raw.json" --input candidate-layout
           jq 'del(.Results[]?.Secrets[]?.Match, .Results[]?.Secrets[]?.Code)' \
             "$RUNNER_TEMP/scan-raw.json" > evidence/scan.json
-          trivy --cache-dir "$cache" image --format cyclonedx --output evidence/sbom.cdx.json --input candidate-layout
+          trivy --cache-dir "$cache" image --format cyclonedx --output "$RUNNER_TEMP/sbom.cdx.json" --input candidate-layout
+          jq '.components += [{
+            type: "application", name: "FFmpeg", version: "8.1.4", "bom-ref": "pkg:generic/ffmpeg@8.1.4",
+            purl: "pkg:generic/ffmpeg@8.1.4", licenses: [{license: {id: "GPL-2.0-or-later"}}],
+            externalReferences: [{type: "distribution", url: "https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz",
+              hashes: [{alg: "SHA-256", content: "8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac"}]}]
+          }] | .metadata.component["bom-ref"] as $root |
+            .dependencies |= (map(if .ref == $root then .dependsOn += ["pkg:generic/ffmpeg@8.1.4"] else . end)
+              + [{ref: "pkg:generic/ffmpeg@8.1.4", dependsOn: []}])' \
+            "$RUNNER_TEMP/sbom.cdx.json" > evidence/sbom.cdx.json
           jq -r '.Results[] | .Vulnerabilities[]? | select(.Severity == "HIGH" or .Severity == "CRITICAL") |
             [.Severity,.VulnerabilityID,.PkgName,.InstalledVersion,.FixedVersion] | @tsv' evidence/scan.json
 
