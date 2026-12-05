@@ -5,9 +5,12 @@ import json
 import re
 
 MAX_IMAGE_FRAMES = 64
+MAX_SEQUENCE_PIXELS = 80_000_000
+MAX_SEQUENCE_FRAME_BYTES = 64 * 1024 * 1024
 OPTIONS_BY_OUTPUT = {
     "jpg": ("quality", "background"),
     "avif": ("quality",),
+    "heic": ("quality",),
     "webp": ("quality", "lossless"),
     "pcx": ("background",),
     "pbm": ("background",),
@@ -15,11 +18,26 @@ OPTIONS_BY_OUTPUT = {
     "ppm": ("background",),
 }
 SEQUENCES = {"gif", "webp", "avif", "tiff", "png", "heic"}
+SEQUENCE_FIDELITY = {
+    ("gif", "webp"): "Preserves composited frames, durations and looping. Select lossless WebP to keep color values where visible.",
+    ("png", "webp"): "Preserves composited APNG frames, durations and looping. APNG with a separate poster is unsupported.",
+    ("webp", "png"): "Writes APNG with composited frames, durations and looping.",
+    ("tiff", "tiff"): "Preserves pages in order with per-page dimensions and compatible color profiles.",
+}
+
+
+def can_preserve_sequence(characteristics: dict) -> bool:
+    return characteristics.get("frames", 1) > 1 and not characteristics.get("default_image")
+
 
 
 def image_options(source: str, destination: str) -> tuple[str, ...]:
     allowed = (*OPTIONS_BY_OUTPUT.get(destination, ()), "strip_metadata")
-    return (*allowed, "frame") if source in SEQUENCES else allowed
+    if source in SEQUENCES:
+        allowed += ("frame",)
+    if (source, destination) in SEQUENCE_FIDELITY:
+        allowed += ("preserve_sequence",)
+    return allowed
 
 
 def parse_options(raw: str) -> dict:
@@ -51,6 +69,8 @@ def validate_options(allowed: tuple[str, ...], options: dict, characteristics: d
             continue
         if key in {"strip_metadata", "lossless"} and type(value) is bool:
             continue
+        if key == "preserve_sequence" and type(value) is bool and (not value or can_preserve_sequence(characteristics)):
+            continue
         if key == "background" and isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value):
             continue
         if key == "frame" and type(value) is int and 0 <= value < characteristics.get("frames", 1):
@@ -58,6 +78,8 @@ def validate_options(allowed: tuple[str, ...], options: dict, characteristics: d
         raise ValueError(f"Invalid {key} option")
     if options.get("lossless") and "quality" in options:
         raise ValueError("Quality applies to lossy encoding")
+    if options.get("preserve_sequence") and "frame" in options:
+        raise ValueError("Choose sequence preservation or a single frame")
     return options
 
 
@@ -70,6 +92,8 @@ def image_fidelity(source: str, destination: str) -> tuple[str, str]:
         note = "Lossy JPEG. Alpha is composited over white by default. Color modes may become 8-bit RGB."
     elif destination == "avif":
         note = "Lossy 8-bit AVIF with alpha. The quality setting controls color compression."
+    elif destination == "heic":
+        note = "Lossy 8-bit HEIC with alpha. HDR, depth data and Apple-specific features are omitted."
     elif destination == "webp":
         note = "8-bit WebP with alpha. The default is lossy."
     elif destination in {"pbm", "pgm", "ppm", "pcx"}:
@@ -79,9 +103,12 @@ def image_fidelity(source: str, destination: str) -> tuple[str, str]:
         note = "Quantizes to at most 256 colors with single-level transparency."
     elif destination in {"qoi", "tga", "jp2"}:
         note = "Keeps alpha with 8-bit color. Color data is encoded losslessly."
+    elif destination == "bmp":
+        note = "BMP transparency is not portable. Color modes may become 8-bit RGB."
     else:
-        note = "Transparency, bit depth and color representation may change."
+        note = "TIFF preserves supported color modes and unsigned grayscale precision. Source TIFF tags may be omitted."
     metadata = (" A compatible ICC profile can be retained. Other metadata may be omitted."
-                if destination in {"jpg", "png", "webp", "tiff", "avif"} else " Metadata may be omitted.")
-    behavior = "lossy" if destination in {"jpg", "webp", "gif", "avif", "pbm", "pgm"} else "transformation"
-    return behavior, "Writes one frame or page. " + note + metadata
+                if destination in {"jpg", "png", "webp", "tiff", "avif", "heic"} else " Metadata may be omitted.")
+    behavior = "lossy" if destination in {"jpg", "webp", "gif", "avif", "heic", "pbm", "pgm"} else "transformation"
+    default = "By default, writes one frame or page. " if (source, destination) in SEQUENCE_FIDELITY else "Writes one frame or page. "
+    return behavior, default + note + metadata

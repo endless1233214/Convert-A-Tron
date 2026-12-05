@@ -22,10 +22,11 @@ For direct or staged header clients, send one JSON object in the optional X-Conv
 
 | Option | Accepted value |
 |---|---|
-| quality | Integer from 1 through 100 for JPEG, AVIF or lossy WebP |
+| quality | Integer from 1 through 100 for JPEG, AVIF, HEIC or lossy WebP |
 | lossless | Boolean for WebP. Omit quality for lossless encoding. |
 | strip_metadata | Boolean. Removes embedded metadata and the ICC profile. |
 | background | Quoted #RRGGBB color for JPEG, PCX or Netpbm. Default is white. |
 | frame | Zero-based frame or page index within the identified frame count. Default is 0. |
+| preserve_sequence | Boolean for advertised animation and multipage routes. True requires multiple frames or pages and cannot be combined with frame. |
 
-For an individual queue schedule, send the same header with X-Conversion-Edge. A batch schedule accepts either the original edge ID string or an object with edge and options keys per job. Options are immutable once accepted and part of idempotency comparison. A retry reuses the saved options. The batch browser schedules with default settings.
+For an individual queue schedule, send the same header with X-Conversion-Edge. A batch schedule accepts either the original edge ID string or an object with edge and options keys per job. Options are immutable once accepted and part of idempotency comparison. A retry reuses the saved options. Batch job status includes the exact `accepted_options` object. The browser exposes options per file and displays the accepted settings after scheduling and reload.

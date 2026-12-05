@@ -47,8 +47,13 @@ for attempt in $(seq 1 45); do
     sleep 1
 done
 
+set --
+if [ -n "${IMAGE_LEGACY_JUNIT:-}" ]; then
+    set -- "--junitxml=$IMAGE_LEGACY_JUNIT"
+fi
+
 if ! CONVERTATRON_SMOKE_URL="http://$address" CONVERTATRON_SMOKE_CONTAINER="$name" \
-    python -m pytest -q tests/test_candidate.py tests/test_image_candidate.py; then
+    python -m pytest -q tests/test_candidate.py tests/test_image_candidate.py "$@"; then
     docker logs --tail 60 "$name" >&2
     exit 1
 fi

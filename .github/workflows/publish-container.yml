@@ -110,17 +110,41 @@ jobs:
           jq 'del(.Results[]?.Secrets[]?.Match, .Results[]?.Secrets[]?.Code)' \
             "$RUNNER_TEMP/scan-raw.json" > evidence/scan.json
           trivy --cache-dir "$cache" image --format cyclonedx --output "$RUNNER_TEMP/sbom.cdx.json" --input candidate-layout
-          jq '.components += [{
-            type: "application", name: "FFmpeg", version: "8.1.4", "bom-ref": "pkg:generic/ffmpeg@8.1.4",
-            purl: "pkg:generic/ffmpeg@8.1.4", licenses: [{license: {id: "GPL-2.0-or-later"}}],
-            externalReferences: [{type: "distribution", url: "https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz",
-              hashes: [{alg: "SHA-256", content: "8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac"}]}]
-          }] | .metadata.component["bom-ref"] as $root |
-            .dependencies |= (map(if .ref == $root then .dependsOn += ["pkg:generic/ffmpeg@8.1.4"] else . end)
-              + [{ref: "pkg:generic/ffmpeg@8.1.4", dependsOn: []}])' \
+          docker run -i --rm --pull never --network none --entrypoint python "convert-a-tron:qualified-$ARCH" \
+            - < scripts/image_inventory.py > evidence/image-inventory.json
+          python scripts/native_component_sbom.py evidence/ffmpeg-runtime.json evidence/image-inventory.json \
+            > evidence/native-components.cdx.json
+          jq --slurpfile native evidence/native-components.cdx.json '
+            .components += $native[0].components |
+            .metadata.component["bom-ref"] as $root |
+            ($native[0].components | map(."bom-ref")) as $refs |
+            .dependencies |= (map(if .ref == $root then .dependsOn += $refs else . end)
+              + ($refs | map({ref: ., dependsOn: []})))' \
             "$RUNNER_TEMP/sbom.cdx.json" > evidence/sbom.cdx.json
           jq -r '.Results[] | .Vulnerabilities[]? | select(.Severity == "HIGH" or .Severity == "CRITICAL") |
             [.Severity,.VulnerabilityID,.PkgName,.InstalledVersion,.FixedVersion] | @tsv' evidence/scan.json
+
+      - name: Scan bundled native components independently of Ubuntu packages
+        run: |
+          set -euo pipefail
+          version=0.122.1
+          case "$ARCH" in
+            amd64) expected=f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538 ;;
+            arm64) expected=819e5be3d9516432fedb7b6b56df7306c3a16607606dfc05826eefbb00e471da ;;
+          esac
+          asset="grype_${version}_linux_${ARCH}.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/anchore/grype/releases/download/v${version}/${asset}" -o "$RUNNER_TEMP/$asset"
+          echo "$expected  $RUNNER_TEMP/$asset" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP" grype
+          export GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-db"
+          "$RUNNER_TEMP/grype" db update
+          "$RUNNER_TEMP/grype" sbom:evidence/native-components.cdx.json --output json > evidence/native-scan.json
+          jq --slurpfile native evidence/native-scan.json '.NativeComponents = $native[0]' evidence/scan.json \
+            > "$RUNNER_TEMP/combined-scan.json"
+          mv "$RUNNER_TEMP/combined-scan.json" evidence/scan.json
+          jq -r '.matches[] | [.vulnerability.severity,.vulnerability.id,.artifact.name,.artifact.version] | @tsv' \
+            evidence/native-scan.json
 
       - name: Test and audit dependencies
         if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
@@ -134,10 +158,10 @@ jobs:
           python -m pytest -q | tee evidence/regression.txt
           docker compose -f docker-compose.yml config --quiet
           docker compose -f compose.dockge.yml config --quiet
-          docker run -i --rm --pull never --network none --entrypoint python "convert-a-tron:qualified-$ARCH" \
-            - < scripts/image_inventory.py > evidence/image-inventory.json
-          sh scripts/test_candidate.sh "convert-a-tron:qualified-$ARCH" | tee -a evidence/regression.txt
+          IMAGE_LEGACY_JUNIT="$RUNNER_TEMP/legacy-routes.xml" sh scripts/test_candidate.sh "convert-a-tron:qualified-$ARCH" | tee -a evidence/regression.txt
           python scripts/test_supervision.py "convert-a-tron:qualified-$ARCH" | tee -a evidence/regression.txt
+          python -m scripts.image_qualification "$RUNNER_TEMP/legacy-routes.xml" evidence/regression.txt \
+            "$ARCH" "$(git rev-parse HEAD)" | tee evidence/image-routes.json >> evidence/regression.txt
           bash scripts/test_queue_store.sh "convert-a-tron:qualified-$ARCH" disk | tee -a evidence/regression.txt
           bash scripts/test_queue_store.sh "convert-a-tron:qualified-$ARCH" tmpfs | tee -a evidence/regression.txt
           python scripts/test_queue_https.py "convert-a-tron:qualified-$ARCH" | tee -a evidence/regression.txt
@@ -160,7 +184,7 @@ jobs:
           sed 's/^/Disk scratch: /' evidence/disk-scratch.json >> evidence/regression.txt
 
       - name: Require complete, passing evidence
-        run: python scripts/oci_release.py certify evidence candidate-layout "$(git rev-parse HEAD)" "$ARCH"
+        run: python scripts/oci_release.py certify evidence candidate-layout "$(git rev-parse HEAD)" "$ARCH" --require-native
 
       - name: Save scan, SBOM and test evidence
         if: ${{ !cancelled() }}
@@ -307,7 +331,8 @@ jobs:
     if: >-
       (github.event_name == 'pull_request' &&
         (github.head_ref == 'codex/milestone-004b-5-final-qualification' ||
-         github.head_ref == 'codex/milestone-005a-advanced-image-conversion')) ||
+         github.head_ref == 'codex/milestone-005a-advanced-image-conversion' ||
+         github.head_ref == 'codex/milestone-005a-2-image-compatibility')) ||
       (github.event_name == 'workflow_dispatch' && (inputs.qualify_queue || inputs.publish))
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 55
@@ -316,7 +341,7 @@ jobs:
       matrix:
         # 005A changes the media engine. Exercise the large transfer on its
         # own runner and keep the existing endurance gates for final release.
-        scenario: ${{ github.head_ref == 'codex/milestone-005a-advanced-image-conversion' && fromJSON('["large"]') || fromJSON('["endurance","large"]') }}
+        scenario: ${{ startsWith(github.head_ref, 'codex/milestone-005a') && fromJSON('["large"]') || fromJSON('["endurance","large"]') }}
         arch: [amd64, arm64]
         exclude:
           - arch: arm64

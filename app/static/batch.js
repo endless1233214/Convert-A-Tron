@@ -301,6 +301,9 @@ function closeBatch() {
   jobList.replaceChildren();
   get("batch-empty").hidden = false;
   get("batch-controls").hidden = true;
+  for (const control of jobList.querySelectorAll(".batch-options, select[id^=output-]")) {
+    control.disabled = mutating;
+  }
   get("batch-choices").hidden = true;
   markHistory();
 }
@@ -384,7 +387,7 @@ function renderBatch() {
   }
   for (const job of jobs) {
     const options = job.identification?.options || [];
-    if (job.state !== "ready" || !options.some(edge => edge.id === selections.get(job.id))) {
+    if (job.state !== "ready" || !options.some(edge => edge.id === selections.get(job.id)?.edge)) {
       selections.delete(job.id);
     }
     const signature = JSON.stringify(job);
@@ -438,8 +441,7 @@ function renderDetails(job) {
   const values = [outputLabel(found.format)];
   if (detail.width && detail.height) values.push(detail.width + " × " + detail.height);
   if (detail.pages) values.push(detail.pages + (detail.pages === 1 ? " page" : " pages"));
-  if (detail.animated) values.push("Animated");
-  if (detail.multiframe) values.push("Multiple frames");
+  if (detail.frames > 1) values.push(detail.frames + (found.format === "tiff" ? " pages" : " frames"));
   if (detail.audio_codecs?.length) values.push("Audio " + detail.audio_codecs.join(", "));
   if (detail.video_codecs?.length) values.push("Video " + detail.video_codecs.join(", "));
   return values.join(" · ");
@@ -469,24 +471,34 @@ function createRow(job, options) {
     label.htmlFor = input.id;
     const fidelity = element("p", "", "batch-warning");
     fidelity.id = "fidelity-" + job.id;
+    const fields = element("fieldset", "", "batch-options");
     const showSelection = () => {
-      const edge = options.find(edge => edge.id === selections.get(job.id));
+      const selection = selections.get(job.id);
+      const edge = options.find(edge => edge.id === selection?.edge);
       input.value = edge?.id || "";
       fidelity.hidden = !edge;
-      fidelity.textContent = edge?.fidelity || "";
+      const showFidelity = () => {
+        fidelity.textContent = (selection?.options.preserve_sequence ? edge.sequence_fidelity : edge?.fidelity) || "";
+      };
+      showFidelity();
+      renderImageOptions(fields, job, edge, selection?.options, showFidelity);
     };
     input.addEventListener("change", () => {
-      if (input.value) selections.set(job.id, input.value);
+      if (input.value) selections.set(job.id, {edge: input.value, options: {}});
       else selections.delete(job.id);
       showSelection();
       renderControls();
     });
     input.addEventListener("apply-output", showSelection);
     showSelection();
-    node.append(label, input, fidelity);
+    node.append(label, input, fields, fidelity);
   } else if (job.output) {
-    const fidelity = options.find(edge => edge.id === job.edge)?.fidelity;
+    const edge = options.find(edge => edge.id === job.edge);
+    const accepted = job.accepted_options || {};
+    const fidelity = accepted.preserve_sequence ? edge?.sequence_fidelity : edge?.fidelity;
+    const labels = describeOptions(job, accepted);
     node.append(element("p", "Output · " + outputLabel(job.output) + (fidelity ? " · " + fidelity : "")));
+    if (labels.length) node.append(element("p", "Accepted settings · " + labels.join(" · ")));
   }
   if (job.state === "identifying" || job.state === "running") {
     const indicator = element("progress");
@@ -519,6 +531,95 @@ function createRow(job, options) {
   return node;
 }
 
+function frameWords(job) {
+  return job.identification?.format === "tiff" ? ["Page", "pages"] : ["Frame", "frames"];
+}
+
+function describeOptions(job, options) {
+  const [unit, plural] = frameWords(job);
+  const descriptions = {
+    quality: value => "Quality " + value,
+    lossless: value => value ? "Lossless" : "Lossy",
+    strip_metadata: value => value ? "Remove metadata" : "Keep supported metadata",
+    background: value => "Background " + value,
+    frame: value => unit + " " + (value + 1),
+    preserve_sequence: value => value ? "Preserve " + plural : "Single " + unit.toLowerCase(),
+  };
+  return Object.entries(options).map(([key, value]) => descriptions[key]?.(value)).filter(Boolean);
+}
+
+function renderImageOptions(fields, job, edge, values, updateFidelity) {
+  const count = job.identification.characteristics.frames || 1;
+  const [unit, plural] = frameWords(job);
+  const available = (edge?.options || []).filter(key => key !== "frame" || count > 1);
+  fields.replaceChildren();
+  fields.hidden = available.length === 0;
+  if (!available.length) return;
+  fields.append(element("legend", "Conversion settings"));
+  const controls = new Map();
+  const names = {
+    preserve_sequence: "Preserve all " + plural,
+    frame: unit,
+    lossless: "Lossless encoding",
+    quality: "Quality (1–100)",
+    strip_metadata: "Remove metadata",
+    background: "Background color (hex)",
+  };
+
+  function updateVisibility() {
+    for (const [key, hidden] of [["frame", values.preserve_sequence], ["quality", values.lossless]]) {
+      const control = controls.get(key);
+      if (!control) continue;
+      control.parentElement.hidden = Boolean(hidden);
+      control.disabled = Boolean(hidden);
+      if (hidden) {
+        delete values[key];
+        control.value = "";
+      }
+    }
+    updateFidelity();
+  }
+
+  for (const key of Object.keys(names).filter(key => available.includes(key))) {
+    const field = element("div");
+    const label = element("label", names[key]);
+    const control = key === "frame" ? element("select") : element("input");
+    control.id = "option-" + key + "-" + job.id;
+    label.htmlFor = control.id;
+    if (key === "frame") {
+      control.append(new Option("First " + unit.toLowerCase() + " (default)", ""));
+      for (let index = 0; index < count; index++) control.append(new Option(unit + " " + (index + 1), index));
+    } else if (key === "quality") {
+      Object.assign(control, {type: "number", min: "1", max: "100", step: "1", placeholder: "Default"});
+    } else if (key === "background") {
+      Object.assign(control, {type: "text", pattern: "#[0-9a-fA-F]{6}", maxLength: 7, placeholder: "#FFFFFF"});
+    } else {
+      control.type = "checkbox";
+      control.checked = values[key] === true;
+      field.classList.add("batch-checkbox");
+    }
+
+    if (control.type !== "checkbox") control.value = values[key] ?? "";
+    const update = () => {
+      if (control.type === "checkbox") {
+        if (control.checked) values[key] = true;
+        else delete values[key];
+      } else if (control.value !== "" && control.validity.valid) {
+        values[key] = key === "background" ? control.value : Number(control.value);
+      } else {
+        delete values[key];
+      }
+      updateVisibility();
+    };
+    control.addEventListener("input", update);
+    if (key === "frame") control.addEventListener("change", update);
+    field.append(label, control);
+    controls.set(key, control);
+    fields.append(field);
+  }
+  updateVisibility();
+}
+
 function action(text, name, activate) {
   const button = element("button", text, "batch-secondary");
   button.type = "button";
@@ -543,7 +644,7 @@ async function applySharedOutput() {
     for (const job of batch.jobs) {
       const edge = compatible[job.id];
       if (edge && job.state === "ready" && job.identification.options.some(option => option.id === edge.id)) {
-        selections.set(job.id, edge.id);
+        if (selections.get(job.id)?.edge !== edge.id) selections.set(job.id, {edge: edge.id, options: {}});
         get("output-" + job.id)?.dispatchEvent(new Event("apply-output"));
       }
     }
@@ -563,7 +664,8 @@ async function mutate(batch, target, method, kind, payload) {
   const key = crypto.randomUUID();
   const headers = {"X-Queue-Request": "1", "Idempotency-Key": key};
   if (payload) headers["Content-Type"] = "application/json";
-  const send = () => request(target + "/" + kind, {method, headers, body: payload && JSON.stringify(payload)});
+  const body = payload && JSON.stringify(payload);
+  const send = () => request(target + "/" + kind, {method, headers, body});
   try {
     try {
       await send();
@@ -610,7 +712,12 @@ get("upload-stop").addEventListener("click", () => pendingUpload?.abort());
 get("history-refresh").addEventListener("click", refreshHistory);
 shared.addEventListener("change", renderControls);
 apply.addEventListener("click", applySharedOutput);
-schedule.addEventListener("click", () => mutate(current, current.target, "POST", "schedule", Object.fromEntries(selections)));
+schedule.addEventListener("click", () => {
+  for (const control of jobList.querySelectorAll(".batch-options input:invalid")) {
+    if (!control.reportValidity()) return;
+  }
+  mutate(current, current.target, "POST", "schedule", Object.fromEntries(selections));
+});
 cancelBatch.addEventListener("click", () => mutate(current, current.target, "POST", "cancel"));
 document.addEventListener("visibilitychange", () => queuePoll(!document.hidden));
 window.addEventListener("focus", () => queuePoll(true));

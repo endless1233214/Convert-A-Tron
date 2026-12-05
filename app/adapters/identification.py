@@ -52,9 +52,10 @@ def probe_image(path: Path, format_id: str) -> dict:
     from .image import frame_count, open_image
     with open_image(path, format_id) as image:
         width, height = image.size
+        extra = {"default_image": True} if format_id == "png" and image.info.get("default_image") else {}
         frames = frame_count(image, format_id)
         return result("identified", format_id, width=width, height=height,
-                      animated=frames > 1, frames=frames)
+                      animated=frames > 1, frames=frames, **extra)
 
 
 def probe_pdf(path: Path) -> dict:

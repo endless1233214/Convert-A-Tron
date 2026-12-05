@@ -281,11 +281,18 @@ async def batch_suite():
         assert status == 409 and set(errors["jobs"]) == {third}
         assert (await request("GET", path, auth | conditional))[0] == 304
         selected_webp = {"edge": "png.to.webp", "options": {"lossless": True}}
-        selections = {second: selected_webp, first: "png.to.jpg"}
+        selected_jpg = {"edge": "png.to.jpg", "options": {"quality": 81, "background": "#123456"}}
+        conflicting = {"edge": "png.to.webp", "options": {"lossless": True, "quality": 80}}
+        assert (await schedule({first: selected_jpg, second: conflicting}))[0] == 409
+        assert (await request("GET", path, auth | conditional))[0] == 304
+        selections = {second: selected_webp, first: selected_jpg}
         status, _, receipt = await schedule(selections)
         assert status == 202 and receipt["jobs"] == [first, second]
         assert (await request("GET", path, auth | conditional))[0] == 200
         assert (await schedule(selections | {second: "png.to.bmp"}))[0] == 409
+        assert (await schedule(selections | {second: conflicting}))[0] == 409
+        jobs = (await request("GET", path, auth))[2]["jobs"]
+        assert [job["accepted_options"] for job in jobs[:2]] == [selected_jpg["options"], selected_webp["options"]]
         lookup = scope(owner).removesuffix("/batches") + "/operations"
         operation = {"idempotency-key": idem, "x-operation-method": "POST",
                      "x-operation-kind": "schedule", "x-operation-target": path}
@@ -301,7 +308,7 @@ async def batch_suite():
             assert store.job(owner, proof, first)["failure"] == "capability_changed"
             store.settle(second, claim["generation"], interrupted=True)
         await store.call(dispatch)
-        assert (await schedule({first: "png.to.jpg", second: selected_webp}))[2] == receipt
+        assert (await schedule({first: selected_jpg, second: selected_webp}))[2] == receipt
         job_path = scope(owner).removesuffix("/batches") + "/jobs/" + second
         retry_headers = auth | MUTATE | {"idempotency-key": key()}
         retry = await request("POST", job_path + "/retry", retry_headers)

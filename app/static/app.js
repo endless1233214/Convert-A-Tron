@@ -2,6 +2,7 @@ const downloads = new WeakMap();
 
 const imageOptions = {
   quality: {label: "Quality (1–100)", type: "number", min: 1, max: 100},
+  preserve_sequence: {label: "Preserve all frames or pages", type: "checkbox"},
   frame: {label: "Frame or page index (0 is first)", type: "number", min: 0, max: 63},
   background: {label: "Background color (#RRGGBB)", type: "text", pattern: "#[0-9a-fA-F]{6}", placeholder: "White"},
   lossless: {label: "Lossless WebP", type: "checkbox"},
@@ -14,7 +15,7 @@ function showImageSettings(form, edge, frames) {
   const fields = details.querySelector("div");
   fields.replaceChildren();
   for (const name of edge?.options ?? []) {
-    if (name === "frame" && frames === 1) continue;
+    if (!imageOptions[name] || (name === "frame" && frames === 1)) continue;
     const {label, ...attributes} = imageOptions[name];
     const container = document.createElement("label");
     const input = document.createElement("input");
@@ -24,12 +25,34 @@ function showImageSettings(form, edge, frames) {
     fields.append(container);
   }
   details.hidden = !fields.children.length;
+  const fidelity = form.querySelector("[data-fidelity], #output-fidelity");
+  const preserve = fields.querySelector("[name=preserve_sequence]");
+  const lossless = fields.querySelector("[name=lossless]");
+  const frame = fields.querySelector("[name=frame]");
+  const quality = fields.querySelector("[name=quality]");
+  const toggle = (input, disabled) => {
+    if (!input) return;
+    input.disabled = disabled;
+    input.parentElement.hidden = disabled;
+    if (disabled) input.value = "";
+  };
+  preserve?.addEventListener("change", () => {
+    toggle(frame, preserve.checked);
+    if (fidelity) fidelity.textContent = preserve.checked ? edge.sequence_fidelity : edge.fidelity;
+  });
+  lossless?.addEventListener("change", () => toggle(quality, lossless.checked));
 }
 
 function settingsFor(form, edge) {
   const options = {};
   for (const input of form.querySelectorAll("[data-image-settings] input")) {
-    if (!edge.options.includes(input.name)) continue;
+    if (input.disabled) continue;
+    if (!edge.options.includes(input.name)) {
+      if (input.name === "preserve_sequence" && input.checked) {
+        throw new Error("Sequence preservation is unavailable for this file.");
+      }
+      continue;
+    }
     if (!input.reportValidity()) throw new Error("Check the selected image options.");
     if (input.type === "checkbox") {
       if (input.checked) options[input.name] = true;
@@ -113,7 +136,14 @@ document.querySelectorAll("form[data-endpoint]").forEach((form) => {
         await fetch("/api/staged", {method:"DELETE", headers:{Authorization:"Bearer " + data.upload_token}});
         throw new Error("That output is unavailable for detected " + data.format.toUpperCase() + " content.");
       }
-      nativeDownload(form, "/api/staged/convert", status, {upload_token: data.upload_token, output, ...settingsFor(form, edge)});
+      let options;
+      try {
+        options = settingsFor(form, edge);
+      } catch (error) {
+        await fetch("/api/staged", {method:"DELETE", headers:{Authorization:"Bearer " + data.upload_token}});
+        throw error;
+      }
+      nativeDownload(form, "/api/staged/convert", status, {upload_token: data.upload_token, output, ...options});
       status.textContent = [data.warning, "Processing locally. The browser will handle the download."].filter(Boolean).join(" ");
     } catch (error) {
       status.textContent = error.message;
