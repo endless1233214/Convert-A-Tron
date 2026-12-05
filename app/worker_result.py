@@ -13,7 +13,7 @@ from fastapi.responses import StreamingResponse
 
 from . import config
 from .jobs import Job
-from .image_formats import advanced_signature, tga_header
+from .image_formats import advanced_signature, heic_output_signature, tga_header
 from .image_options import MAX_IMAGE_FRAMES
 from .registry import INPUT_IDS
 
@@ -39,7 +39,7 @@ def checked_fd(job: Job, name: str, limit: int) -> tuple[int, int]:
 
 
 STATUSES = {"identified", "unknown", "unsupported", "ambiguous", "malformed", "encrypted", "unavailable"}
-FLAG_FIELDS = {"animated", "has_audio", "has_video"}
+FLAG_FIELDS = {"animated", "default_image", "has_audio", "has_video"}
 NUMBER_FIELDS = {"width", "height", "pages"}
 TEXT_FIELDS = {"container", "limit"}
 LIST_FIELDS = {"audio_codecs", "video_codecs"}
@@ -95,7 +95,9 @@ def matches_output(head: bytes, kind: str) -> bool:
         return True
     if kind in magics:
         return head.startswith(magics[kind])
-    if kind in {"mp4", "mov", "m4a", "heic"}:
+    if kind == "heic":
+        return heic_output_signature(head)
+    if kind in {"mp4", "mov", "m4a"}:
         return head[4:8] == b"ftyp"
     if kind in {"wav", "webp", "avi"}:
         return head.startswith(b"RIFF") and head[8:12] == {"wav": b"WAVE", "webp": b"WEBP", "avi": b"AVI "}[kind]
@@ -104,8 +106,12 @@ def matches_output(head: bytes, kind: str) -> bool:
     return False
 
 
+def download_mime(kind: str) -> str:
+    return "image/heic" if kind == "heic" else "application/octet-stream"
+
+
 class Download(StreamingResponse):
-    def __init__(self, fd: int, size: int, headers: dict[str, str]):
+    def __init__(self, fd: int, size: int, headers: dict[str, str], kind: str):
         self.fd = fd
 
         async def content():
@@ -118,7 +124,7 @@ class Download(StreamingResponse):
                 yield data
 
         super().__init__(content(), headers={**headers, "Content-Length": str(size)},
-                         media_type="application/octet-stream")
+                         media_type=download_mime(kind))
 
     async def __call__(self, scope, receive, send):
         try:
@@ -134,7 +140,7 @@ def download(job: Job, kind: str, filename: str, headers: dict[str, str]) -> Dow
             raise HTTPException(503, "Conversion result does not match its output format")
         quoted = quote(filename)
         disposition = f"attachment; filename*=UTF-8''{quoted}" if quoted != filename else f'attachment; filename="{filename}"'
-        return Download(fd, size, {**headers, "Content-Disposition": disposition, "X-Content-Type-Options": "nosniff"})
+        return Download(fd, size, {**headers, "Content-Disposition": disposition, "X-Content-Type-Options": "nosniff"}, kind)
     except BaseException:
         os.close(fd)
         raise

@@ -111,6 +111,10 @@ def exercise_browser(image, origin, restart, proxy, engine):
         expect(row('first.png')).to_contain_text('Alpha is composited over white by default')
         expect(row('tone.wav').get_by_role('combobox')).to_have_value('')
         row('second.bmp').get_by_role('combobox').select_option('bmp.to.png')
+        row('first.png').get_by_label('Quality (1–100)').fill('82')
+        row('first.png').get_by_label('Background color (hex)').fill('#203040')
+        row('second.bmp').get_by_label('Remove metadata').check()
+        expect(row('second.bmp').get_by_label('Quality (1–100)')).to_have_count(0)
 
         proxy.drop_schedule = True
         sent = []
@@ -137,6 +141,9 @@ def exercise_browser(image, origin, restart, proxy, engine):
         page.reload()
         state('first.png', 'Ready to download')
         expect(row('first.png')).to_contain_text('Download available until')
+        expect(row('first.png')).to_contain_text('Quality 82')
+        expect(row('first.png')).to_contain_text('Background #203040')
+        expect(row('second.bmp')).to_contain_text('Remove metadata')
         page.get_by_role('button', name='Delete result first.png').click()
         expect(page.get_by_role('link', name='Download result for first.png')).to_have_count(0)
         expect(page.locator('.batch-state').get_by_text('Result deleted', exact=True)).to_be_visible()
@@ -179,6 +186,38 @@ def exercise_browser(image, origin, restart, proxy, engine):
         expect(page.locator(f'[data-batch="{proxy.lost_intake}"]')).to_have_count(1)
         page.get_by_role('button', name='Cancel file ack.png').click()
         state('ack.png', 'Cancelled')
+
+        gif = io.BytesIO()
+        tiff = io.BytesIO()
+        first = Image.new('RGB', (40, 32), 'red')
+        second = Image.new('RGB', (40, 32), 'blue')
+        first.save(gif, 'GIF', save_all=True, append_images=[second], duration=[40, 80], loop=1)
+        first.save(tiff, 'TIFF', save_all=True, append_images=[second])
+        upload([
+            {'name': 'animation.gif', 'mimeType': 'image/gif', 'buffer': gif.getvalue()},
+            {'name': 'pages.tiff', 'mimeType': 'image/tiff', 'buffer': tiff.getvalue()},
+        ])
+        state('animation.gif', 'Choose an output')
+        state('pages.tiff', 'Choose an output')
+        animation = row('animation.gif')
+        animation.get_by_label('Output for animation.gif').select_option('gif.to.webp')
+        animation.get_by_label('Frame', exact=True).select_option('1')
+        animation.get_by_label('Preserve all frames').check()
+        expect(animation.get_by_label('Frame', exact=True)).to_be_hidden()
+        animation.get_by_label('Quality (1–100)').fill('85')
+        animation.get_by_label('Lossless encoding').check()
+        expect(animation.get_by_label('Quality (1–100)')).to_be_hidden()
+        pages = row('pages.tiff')
+        pages.get_by_label('Output for pages.tiff').select_option('tiff.to.tiff')
+        pages.get_by_label('Page', exact=True).select_option('1')
+        page.get_by_role('button', name='Convert selected files').click()
+        state('animation.gif', 'Ready to download')
+        state('pages.tiff', 'Ready to download')
+        expect(animation).to_contain_text('Accepted settings')
+        expect(animation).to_contain_text('Lossless')
+        expect(animation).to_contain_text('Preserve frames')
+        expect(animation).not_to_contain_text('Quality 85')
+        expect(pages).to_contain_text('Page 2')
 
         # Drive a real conversion through graceful teardown and recover its interrupted attempt on the same store.
         upload([media])

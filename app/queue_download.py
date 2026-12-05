@@ -58,7 +58,7 @@ class QueueDownload(StreamingResponse):
         self.initial = initial
         stem = pin['name'].rpartition('.')[0] or pin['name'] or 'result'
         quoted = quote(f"{stem}.{pin['output']}", safe='')
-        super().__init__(self.chunks(), media_type='application/octet-stream', headers={
+        super().__init__(self.chunks(), media_type=download_mime(pin['output']), headers={
             'Content-Length': str(pin['bytes']), 'Cache-Control': 'no-store',
             'Content-Disposition': f"attachment; filename*=UTF-8''{quoted}",
             'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'none',

@@ -43,4 +43,6 @@ Design restart-safe authorized job records, fair scheduling, bounded batch fan-o
 
 See [Architecture](ARCHITECTURE.md) for the design boundaries and capability state definitions.
 
-005A adds explicit PNG routes for nine image formats, bounded frame selection and typed options. The next image milestone should qualify HEIC output and select limited animation-preserving routes. Use decoded output fidelity and the installed native codecs to decide further expansion. [005A scope and evidence](005a-advanced-images.md)
+005A established the expanded image baseline with nine PNG-centered additions. 005A-2 expands direct capabilities, adds HEIC still output, bounds a small set of sequence-preserving operations and introduces per-file batch options. [005A scope and evidence](005a-advanced-images.md) · [005A-2 fidelity and evidence](005a-2-image-compatibility.md)
+
+005B covers Office and editable document conversion after independent review of the 005A-2 image checkpoint.

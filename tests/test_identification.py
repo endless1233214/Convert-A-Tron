@@ -48,14 +48,20 @@ def headers(token, output="jpg"):
     return {"Authorization": "Bearer " + token, "X-Conversion-Output": output}
 
 
-def test_graph_preserves_all_123_direct_edges():
-    assert sum(edge.source not in ADVANCED_IMAGES and edge.destination not in ADVANCED_IMAGES
-               for edge in DIRECT_EDGES) == 123
-    assert len(DIRECT_EDGES) == 141
-    assert {(edge.source, edge.destination) for edge in DIRECT_EDGES} == {
-        (spec.slug, output) for spec in FORMAT_SPECS for output in spec.outputs
+def test_graph_preserves_baseline_and_covers_distinct_image_pairs():
+    legacy_images = {"jpg", "png", "webp", "bmp", "gif", "tiff"}
+    baseline = {(source, output) for source in (*legacy_images, "heic") for output in legacy_images if source != output}
+    baseline |= {(kind, "png") for kind in ADVANCED_IMAGES} | {("png", kind) for kind in ADVANCED_IMAGES}
+    image_ids = {spec.slug for spec in FORMAT_SPECS if spec.category == "Images"}
+    actual = {(edge.source, edge.destination) for edge in DIRECT_EDGES}
+    assert len(image_ids) == 16 and len(baseline) == 54
+    assert baseline <= actual
+    assert sum(source not in image_ids for source, _ in actual) == 87
+    assert actual == {(spec.slug, output) for spec in FORMAT_SPECS for output in spec.outputs}
+    assert {(source, output) for source, output in actual if source in image_ids} == {
+        (source, output) for source in image_ids for output in image_ids if source != output or source == "tiff"
     }
-    assert len({edge.id for edge in DIRECT_EDGES}) == 141
+    assert len({edge.id for edge in DIRECT_EDGES}) == len(DIRECT_EDGES) == 328
     assert all(edge.fidelity for edge in DIRECT_EDGES)
 
 

@@ -59,7 +59,7 @@ def candidate(layout: Path, arch: str, revision: str) -> tuple[dict, dict]:
     return descriptor, manifest
 
 
-def validate_scan(scan: dict, config_digest: str) -> None:
+def validate_scan(scan: dict, config_digest: str, *, require_native: bool = False) -> None:
     require(scan["Metadata"]["ImageID"] == config_digest, "Scan covered another image")
     results = scan["Results"]
     require(any(row.get("Class") == "os-pkgs" and row.get("Type") == "ubuntu" for row in results),
@@ -70,10 +70,18 @@ def validate_scan(scan: dict, config_digest: str) -> None:
         for finding in row.get("Vulnerabilities", []) + row.get("Secrets", []):
             require(finding["Severity"] not in {"HIGH", "CRITICAL"}, "HIGH/CRITICAL scanner finding")
 
+    native = scan.get("NativeComponents")
+    if require_native or native is not None:
+        require(isinstance(native, dict) and isinstance(native.get("matches"), list)
+                and native.get("descriptor", {}).get("db", {}).get("status", {}).get("valid") is True, "Missing independent native component scan")
+        for finding in native["matches"]:
+            require(finding["vulnerability"]["severity"].lower() not in {"high", "critical"},
+                    f"HIGH/CRITICAL native finding: {finding['vulnerability']['id']}")
 
-def certify(bundle: Path, layout: Path, arch: str, revision: str) -> None:
+
+def certify(bundle: Path, layout: Path, arch: str, revision: str, *, require_native: bool = False) -> None:
     descriptor, manifest = candidate(layout, arch, revision)
-    validate_scan(read_json(bundle / "scan.json"), manifest["config"]["digest"])
+    validate_scan(read_json(bundle / "scan.json"), manifest["config"]["digest"], require_native=require_native)
     sbom = read_json(bundle / "sbom.cdx.json")
     require(sbom["bomFormat"] == "CycloneDX" and bool(sbom["components"]), "Missing image SBOM contents")
     require(bool(read_json(bundle / "trivy-db.json")["VulnerabilityDB"]["UpdatedAt"]),
@@ -150,12 +158,13 @@ def main() -> None:
         cmd.add_argument("revision")
         if command == "certify":
             cmd.add_argument("arch", choices=ARCHES)
+            cmd.add_argument("--require-native", action="store_true")
         else:
             cmd.add_argument("--reports", type=Path)
     args = parser.parse_args()
     require(re.fullmatch(r"[a-f0-9]{40}", args.revision) is not None, "Invalid source revision")
     if args.command == "certify":
-        certify(args.bundle, args.layout, args.arch, args.revision)
+        certify(args.bundle, args.layout, args.arch, args.revision, require_native=args.require_native)
     else:
         assemble(args.bundle, args.layout, args.revision, args.reports)
 

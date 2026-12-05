@@ -27,6 +27,7 @@ OUTPUT_LABELS = {
     "bmp": "BMP",
     "gif": "GIF",
     "tiff": "TIFF",
+    "heic": "HEIC",
     "mp3": "MP3",
     "wav": "WAV",
     "flac": "FLAC",
@@ -48,6 +49,8 @@ IMAGE_OUTPUTS = (
     "bmp",
     "gif",
     "tiff",
+    "heic",
+    *ADVANCED_IMAGES,
 )
 
 AUDIO_OUTPUTS = (
@@ -80,10 +83,7 @@ def _image(
         category="Images",
         description=description,
         extensions=extensions or (slug,),
-        outputs=tuple(
-            output for output in IMAGE_OUTPUTS
-            if output != slug
-        ) + (tuple(ADVANCED_IMAGES) if slug == "png" else ()),
+        outputs=tuple(output for output in IMAGE_OUTPUTS if output != slug or slug == "tiff"),
     )
 
 
@@ -102,7 +102,7 @@ def _media(
         outputs=tuple(
             output for output in AUDIO_OUTPUTS + (VIDEO_OUTPUTS if category == "Video" else ())
             if output != slug
-        ) + (tuple(ADVANCED_IMAGES) if slug == "png" else ()),
+        ),
     )
 
 
@@ -131,7 +131,8 @@ FORMAT_SPECS = (
     _image(
         "png",
         "PNG",
-        "Convert a PNG image while keeping control of its output format.",
+        "Convert a PNG image or APNG animation.",
+        ("png", "apng"),
     ),
     _image(
         "webp",
@@ -161,8 +162,8 @@ FORMAT_SPECS = (
         ("heic", "heif", "hif"),
     ),
 
-    *(FormatSpec(kind, info.label, "Images", f"Convert a {info.label} image to PNG.",
-                 info.extensions, ("png",)) for kind, info in ADVANCED_IMAGES.items()),
+    *(_image(kind, info.label, f"Convert a {info.label} image to another supported format.",
+             info.extensions) for kind, info in ADVANCED_IMAGES.items()),
 
     _media(
         "mp3",

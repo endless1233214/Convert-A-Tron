@@ -59,6 +59,20 @@
 .batch-job .batch-state { font-size: .84rem; color: var(--accent); }
 .batch-job .batch-warning { color: #f6d492; }
 .batch-job .batch-actions { margin-top: 12px; }
+.batch-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin: 0;
+  padding: 8px 12px 12px;
+  min-width: 0;
+}
+.batch-options legend { color: var(--muted); font-size: .85rem; padding-inline: 4px; }
+.batch-options input, .batch-options select { margin: 4px 0 0; padding: 7px; }
+.batch-options .batch-checkbox { display: flex; align-items: center; gap: 8px; }
+.batch-options input[type=checkbox] { width: auto; margin: 0; accent-color: var(--accent); }
 .batch-feedback {
   position: sticky;
   bottom: 12px;

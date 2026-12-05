@@ -1,12 +1,12 @@
 # Capability registry
 
-The directed graph declares 141 general direct conversion pairs, including the existing 123, plus a PDF-to-PNG ZIP edge. Metadata removal and ordered PDF merge are standalone operations; merge takes multiple inputs and is not a single-file edge. No implicit multi-step search is enabled.
+The registry recognizes 35 input formats, including PDF. The 16 canonical image formats have 240 directed conversions between distinct image formats and one TIFF-to-TIFF operation. Together with 87 existing non-image pairs, that gives 328 general direct edges, up from 141 in 005A. PDF-to-PNG ZIP remains a separate edge. Image metadata removal and ordered PDF merge are standalone operations.
 
-Each stable `source.to.destination` ID identifies an edge. The registry publishes engine IDs, runtime requirements, MIME and extension aliases, identification and output checks, required media tracks, behavior, known fidelity limits, and status. The `verified` status on established edges refers to the previously qualified direct coverage; fresh candidate evidence is recorded per revision and platform. Exact installed codec and layout variants still require fixtures. Experimental and planned status values do not add implicit edges.
+Every stable `source.to.destination` ID describes an implemented route. The `available` field reports whether the installed dependencies expose the required codecs. An input probe further qualifies the available choices for that file. The native `image-routes.json` reports carry the tested route IDs for both execution paths, the source revision and the architecture. Their route lists also appear in the digest-bound regression record. Independent verification refers to the review of those artifacts and the exact OCI manifests. Codec or filename aliases add zero formats or edges.
 
 | Engine | Formats and behavior |
 |---|---|
-| `images.pillow` | JPEG, PNG, WebP, BMP, GIF, TIFF, HEIC/HEIF; one frame or page. HEIC is input-only. The table below describes the nine additional formats. |
+| `images.pillow` | Sixteen canonical image formats. Single-frame output is the default. Four routes also accept explicit sequence preservation. |
 | `media.ffmpeg` | MP3, WAV, FLAC, OGG, M4A, AAC, MP4, MKV, MOV, WebM, AVI. Keeps only the selected first tracks; attached covers do not count as video. Audio-only ISO MP4 is identified as M4A; codec/container mismatches can be unsupported even when the extension is familiar. |
 | `office.libreoffice` | DOC, DOCX, ODT, XLS, XLSX, PPT, PPTX to PDF. Office layout and editability may change. Macro-enabled OOXML variants are unsupported. In the mandatory sandbox, the same installed LibreOffice engine exports through its library API, with a private profile and macro execution disabled, avoiding a shared launcher IPC socket. |
 | `pdf.pypdf`, `pdf.poppler` | PDF pages can be merged or rasterized. Encrypted PDFs are not accepted. Rasterization loses searchable text and interactive features. |
@@ -15,22 +15,27 @@ ZIP limits are 2,048 central entries, 2 MiB of central directory, and 256 KiB pe
 
 The new lightweight OLE directory reader uses the pinned [olefile 0.47](https://pypi.org/project/olefile/). Media probes use limits from the [FFmpeg format options](https://www.ffmpeg.org/ffmpeg-formats.html) under the existing network-restricted worker boundary.
 
-## Advanced image formats
+## Image decoder and encoder coverage
 
-Each bidirectional format below has exactly two new routes, to and from PNG. Other conversion paths require a separate user action. Format identification uses file bytes, including distinct PBM, PGM, and PPM magic values. JPEG 2000 input accepts a boxed JP2 file or a raw codestream. JPEG 2000 output is always boxed JP2.
+The image adapter decodes the source using its matched Pillow plugin and passes the decoded pixels directly to the output plugin. The table describes supported output and applicable input boundaries.
 
-| Format | Direction and constraints |
+| Format | Decoder and encoder constraints |
 |---|---|
-| AVIF | Bidirectional with the Pillow AVIF codec. One 8-bit RGB/RGBA image with lossy color compression. Frame selection is available for animated input. |
-| HEIC/HEIF | Input-only in the registry. The inventory exercises the x265 encoder exposed by pillow-heif. HEIC output is experimental pending resource, profile, bit-depth and fidelity qualification. |
-| ICO | Bidirectional. Extracts the largest representation from input. Output pads to a transparent square and embeds supported sizes from 16 through 256 pixels. CUR is outside scope. |
-| TGA | Bidirectional for true-color 24/32-bit input, uncompressed or RLE. Output is uncompressed and can carry alpha. Paletted and grayscale TGA input are outside scope. |
-| JPEG 2000 | Bidirectional with OpenJPEG. Output is 8-bit RGB/RGBA lossless JP2. Original bit depth and color profiles are outside the preservation guarantee. |
-| PCX | Bidirectional. Writes 8-bit per channel RGB with no alpha. |
-| PBM | Bidirectional. Writes a binary 1-bit bitmap with grayscale thresholding and dithering. |
-| PGM | Bidirectional. Writes binary 8-bit grayscale. Higher-precision PGM input can preserve unsigned grayscale precision when converted to PNG. |
-| PPM | Bidirectional. Writes binary 8-bit per channel RGB and omits alpha. |
-| QOI | Bidirectional. Lossless 8-bit RGB/RGBA. |
-| SGI, DDS | The inventory probes simple round trips. Their variants and container semantics are outside the supported registry. |
+| JPEG | JPEG decoder. Lossy 8-bit grayscale or RGB output. Composites alpha over white or a selected color. |
+| PNG | PNG or APNG decoder. Output retains alpha and supported unsigned 16-bit grayscale. APNG output is available from animated WebP with sequence preservation. |
+| WebP | libwebp decoder and encoder. 8-bit color with alpha. Lossy quality or lossless mode. Sequence preservation from GIF and APNG. |
+| BMP | BMP decoder and encoder. Windows BMP output. Alpha is viewer-dependent. |
+| GIF | GIF decoder composites frames and applies disposal. GIF output quantizes one frame to at most 256 palette colors and supports single-level transparency. |
+| TIFF | Pillow TIFF decoder with libtiff codec support. Writes TIFF in supported modes, including per-page alpha and unsigned 16-bit grayscale. TIFF-to-TIFF can retain the page set or select one page. |
+| HEIC/HEIF | libheif and libde265 decode supported HEIC input. x265 writes one lossy 8-bit HEVC image, with alpha where present, in a HEIC container. |
+| AVIF | Pillow libavif decoder and encoder. Writes one lossy 8-bit image with optional alpha. Frame selection is available for animated input. |
+| ICO | Extracts the largest representation available to Pillow. Writes a transparent square and supported standard sizes from 16 through 256 pixels. |
+| TGA | Reads true-color 24/32-bit uncompressed or RLE TGA. Writes uncompressed true-color TGA with optional alpha. |
+| JPEG 2000 | OpenJPEG decodes boxed JP2 and raw codestream input. Writes boxed lossless 8-bit RGB/RGBA JP2. |
+| PCX | PCX decoder. Encodes 8-bit-per-channel RGB after compositing alpha. |
+| PBM | Reads text/binary PBM. Writes binary 1-bit monochrome with dithering. |
+| PGM | Reads text/binary PGM. Writes binary 8-bit grayscale. PNG output can preserve supported high-precision unsigned source samples. |
+| PPM | Reads text/binary PPM. Writes binary 8-bit-per-channel RGB after compositing alpha. |
+| QOI | QOI decoder and encoder. Lossless 8-bit RGB/RGBA output. |
 
-The status and availability of an installed codec are reported per edge. The two native job reports record the actual wheel features and round trips. A decoded image is checked for geometry, frame count and, for ICO, embedded sizes before it is returned. The [005A qualification notes](005a-advanced-images.md) describe the shared color, metadata and image bounds.
+The four sequence choices are GIF to WebP, APNG to WebP, WebP to APNG, and TIFF to TIFF. APNG uses the PNG format ID and a `.png` result. The TIFF-to-TIFF edge is included in the 328 total and serves both page extraction and preservation. See [image fidelity and qualification](005a-2-image-compatibility.md) for resource limits, variant exclusions, and release evidence.

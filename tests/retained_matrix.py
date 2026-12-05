@@ -17,7 +17,8 @@ from pillow_heif import from_pillow
 from pypdf import PdfReader, PdfWriter
 
 from app.image_formats import ADVANCED_IMAGES
-from app.image_fixtures import advanced_sample, check_image_output
+from app.image_fixtures import advanced_sample, check_image_output, check_sequence_output, sequence_sample
+from app.image_options import SEQUENCE_FIDELITY
 from app.formats import IMAGE_OUTPUTS
 from app.registry import BY_PAIR, DIRECT_EDGES, PDF_RENDER, name_hint, options_for
 from app.retained_adapters import odt
@@ -63,6 +64,8 @@ def office_seed(kind: str) -> bytes:
 def fixtures(folder: Path) -> dict:
     image = Image.new('RGB', (64, 48), (24, 160, 72))
     for kind in IMAGE_OUTPUTS:
+        if kind in ADVANCED_IMAGES or kind == 'heic':
+            continue
         image.save(folder / f'sample.{kind}', format={'jpg': 'JPEG', 'tiff': 'TIFF'}.get(kind, kind.upper()))
     from_pillow(image).save(folder / 'sample.heic')
     for kind in ADVANCED_IMAGES:
@@ -92,12 +95,15 @@ def fixtures(folder: Path) -> dict:
     return {p.suffix[1:]: p for p in folder.glob('sample.*')}
 
 
-def execute(lifetime, parent, source, args):
+def execute(lifetime, parent, source, args, expected=Outcome.SUCCESS):
     with_source = hashlib.sha256(source.read_bytes()).hexdigest()
     before = source.stat()
     attempt = Attempt.create(parent / uuid.uuid4().hex, source).start(lifetime, 'app.retained_worker:run', 20, arguments=args).wait()
-    assert attempt.outcome is Outcome.SUCCESS, (args, attempt.outcome)
-    if args[0] == 'identify':
+    assert attempt.outcome is expected, (args, attempt.outcome, expected)
+    if expected is not Outcome.SUCCESS:
+        assert not (attempt.attempt.path / 'identification.json').exists()
+        data = None
+    elif args[0] == 'identify':
         data = json.loads((attempt.attempt.path / 'identification.json').read_bytes())
     else:
         kind = args[2]
@@ -109,8 +115,12 @@ def execute(lifetime, parent, source, args):
             elif kind == 'zip':
                 with zipfile.ZipFile(io.BytesIO(raw)) as archive:
                     assert archive.namelist() == ['page-1.png']
-            elif kind in IMAGE_OUTPUTS or kind in ADVANCED_IMAGES:
-                check_image_output(raw, args[1], kind)
+            elif kind in IMAGE_OUTPUTS:
+                options = json.loads(args[3]) if len(args) > 3 else {}
+                if options.get('preserve_sequence'):
+                    check_sequence_output(raw, args[1], kind, source.read_bytes())
+                else:
+                    check_image_output(raw, args[1], kind)
         data = raw
     assert hashlib.sha256(source.read_bytes()).hexdigest() == with_source and source.stat().st_ctime_ns == before.st_ctime_ns
     shutil.rmtree(attempt.attempt.path)
@@ -136,6 +146,14 @@ def exercise_matrix(base: Path, lifetime):
         assert data['format'] == kind and data['status'] == 'identified', data
     for edge in (*DIRECT_EDGES, PDF_RENDER):
         execute(lifetime, base, canonical[edge.source], (edge.operation,edge.source,edge.destination))
+    for source, output in SEQUENCE_FIDELITY:
+        path = isolated / f"sequence-{source}"
+        path.write_bytes(sequence_sample(source))
+        path.chmod(0o400)
+        options = {"preserve_sequence": True}
+        if output == "webp":
+            options["lossless"] = True
+        execute(lifetime, base, path, ("convert", source, output, json.dumps(options)))
     sequence = isolated / 'sequence'
     frames = [Image.new('RGB', (64, 48), (0, 0, 210)), Image.new('RGB', (64, 48), (180, 0, 0))]
     frames[0].save(sequence, 'TIFF', save_all=True, append_images=frames[1:])
@@ -148,6 +166,21 @@ def exercise_matrix(base: Path, lifetime):
     frames[0].save(excessive, 'TIFF', save_all=True, append_images=[frames[1]] * 64)
     excessive.chmod(0o400)
     assert execute(lifetime, base, excessive, ('identify', 'upload', 'json'))['status'] != 'identified'
+    modes = '{"preserve_sequence":true,"frame":1}'
+    execute(lifetime, base, sequence, ('convert', 'tiff', 'tiff', modes), Outcome.FAILURE)
+    execute(lifetime, base, excessive, ('convert', 'tiff', 'tiff', '{"preserve_sequence":true}'), Outcome.FAILURE)
+    storage_source = isolated / 'storage-sequence'
+    large = Image.new('RGB', (256, 256), 'green')
+    large.save(storage_source, 'TIFF', save_all=True, append_images=[Image.new('RGB', large.size, 'blue')])
+    storage_source.chmod(0o400)
+    settings = ('convert', 'tiff', 'tiff', '{"preserve_sequence":true}')
+    execute(lifetime, Path('/bounded'), storage_source, settings, Outcome.STORAGE)
+    running = Attempt.create(base / uuid.uuid4().hex, storage_source).start(
+        lifetime, 'app.retained_worker:run', 20, arguments=settings)
+    running.cancel()
+    finished = running.wait()
+    assert finished.outcome is Outcome.CANCELLED
+    shutil.rmtree(finished.attempt.path)
     silent = isolated / 'silent'
     silent.write_bytes((source_dir / 'silent.mp4').read_bytes())
     silent.chmod(0o400)
@@ -161,5 +194,6 @@ def exercise_matrix(base: Path, lifetime):
         alias_input.chmod(0o400)
         data = execute(lifetime, base, alias_input, ('identify','upload','json'))
         assert data['format'] == name_hint(alias) == kind
-    assert len(DIRECT_EDGES) == 123 + 2 * len(ADVANCED_IMAGES)
     print(f'PASS retained matrix {len(DIRECT_EDGES)} direct pairs, PDF rendering, content identification and track exclusion', flush=True)
+    print('Retained direct edges ' + json.dumps(sorted(edge.id for edge in DIRECT_EDGES)), flush=True)
+    print('Retained sequence edges ' + json.dumps(sorted(BY_PAIR[pair].id for pair in SEQUENCE_FIDELITY)), flush=True)

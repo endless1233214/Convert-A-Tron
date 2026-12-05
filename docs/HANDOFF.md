@@ -1,8 +1,10 @@
 # Convert-A-Tron development handoff
 
-Milestone 005A adds nine image formats through the shared registry and replaces the Ubuntu FFmpeg runtime with an authenticated upstream build. Read the [image expansion and qualification notes](005a-advanced-images.md), [capability matrix](CAPABILITIES.md), and [FFmpeg prerequisite](005a-ffmpeg.md). The stacked draft begins at exact [PR #11](https://github.com/endless1233214/Convert-A-Tron/pull/11) head 91378fd0bb10949ea93aebc900a4bad591eddc61. The nine ZIPs and index from its [native qualification](https://github.com/endless1233214/Convert-A-Tron/actions/runs/47528443418) were verified in the owner NAS archive. The 005A draft holds the candidate revision, latest native run, digests and review status.
+005A-2 stacks directly on [draft PR #12](https://github.com/endless1233214/Convert-A-Tron/pull/12) at `eea7d593041202ea08d3e1ea069ae89d94798f98`. Its seven-artifact NAS archive passed size and hash verification. The offline index reproduced `sha256:74b2d981fc85901981d000f19224b0ae5041161d3f5c359d134078971692209b`. [005A baseline qualification](https://github.com/endless1233214/Convert-A-Tron/actions/runs/47552027215)
 
-Continue from the 005A draft after independent review. Qualify HEIC output and explicit animation preservation next. Production deployment, latest, package visibility, publication and upstream catalog submission require separate owner approval.
+The current candidate expands general direct routes from 141 to 328 across the same 35 recognized inputs, adds HEIC output and four explicit sequence-preserving modes, and exposes accepted per-file image settings in the durable batch interface. The stacked draft records the immutable candidate revision, native results, image digests and remaining release blockers. [Capability matrix](CAPABILITIES.md) · [Image fidelity, security and qualification](005a-2-image-compatibility.md) · [005A history](005a-advanced-images.md)
+
+Independent ChatGPT and owner review precede any release action. The next major milestone is 005B, Office and editable document conversion.
 
 ## 004B-5 history
 

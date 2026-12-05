@@ -17,8 +17,9 @@ from pillow_heif import from_pillow
 from pypdf import PdfReader, PdfWriter
 
 from app.image_formats import ADVANCED_IMAGES
+from app.registry import DIRECT_EDGES
 from image_fixtures import advanced_sample, check_image_output
-from app.formats import FORMAT_SPECS, IMAGE_OUTPUTS, VIDEO_OUTPUTS
+from app.formats import FORMATS, FORMAT_SPECS, IMAGE_OUTPUTS, VIDEO_OUTPUTS
 
 BASE_URL = os.getenv("CONVERTATRON_SMOKE_URL")
 CONTAINER = os.getenv("CONVERTATRON_SMOKE_CONTAINER")
@@ -92,7 +93,7 @@ def fixtures():
     data = {}
     image = Image.new("RGB", (64, 48), (24, 160, 72))
     formats = {"jpg": "JPEG", "tiff": "TIFF"}
-    for slug in IMAGE_OUTPUTS + ("heic",):
+    for slug in (kind for kind in IMAGE_OUTPUTS if kind not in ADVANCED_IMAGES):
         stream = io.BytesIO()
         if slug == "heic":
             from_pillow(image).save(stream)
@@ -132,9 +133,10 @@ def fixtures():
     return data
 
 
-@pytest.mark.parametrize("spec,output", [(spec, out) for spec in FORMAT_SPECS for out in spec.outputs],
-                         ids=lambda item: getattr(item, "slug", item))
-def test_every_direct_pair(fixtures, spec, output):
+@pytest.mark.parametrize("edge", DIRECT_EDGES, ids=lambda edge: edge.id)
+def test_every_direct_pair(fixtures, edge):
+    spec = FORMATS[edge.source]
+    output = edge.destination
     result = convert(f"sample.{spec.extensions[0]}", fixtures[spec.slug], output)
     if spec.category == "Images":
         check_image_output(result, spec.slug, output)

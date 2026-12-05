@@ -11,9 +11,9 @@ from typing import Literal
 from .formats import AUDIO_OUTPUTS, FORMATS, INPUT_FORMATS, OUTPUT_ALIASES
 
 from .image_formats import ADVANCED_IMAGES
-from .image_options import image_fidelity, image_options
+from .image_options import SEQUENCE_FIDELITY, can_preserve_sequence, image_fidelity, image_options
 
-Status = Literal["implemented", "verified", "experimental", "planned"]
+Status = Literal["implemented", "experimental", "planned"]
 
 
 @dataclass(frozen=True)
@@ -25,7 +25,7 @@ class Engine:
     identification: str
     limits: tuple[str, ...]
     validation: str
-    status: Status = "verified"
+    status: Status = "implemented"
 
     @property
     def available(self) -> bool:
@@ -43,7 +43,7 @@ def engine_available(engine: Engine) -> bool:
 ENGINES = {
     engine.id: engine for engine in (
         Engine("images.pillow", "app.adapters.image", (), ("PIL", "pillow_heif"),
-               "Bounded signature and Pillow/HEIF header and dimensions", ("pixels", "worker_memory", "timeout", "output"),
+               "Bounded signature and Pillow/HEIF header and dimensions", ("pixels", "sequence_pixels", "sequence_frame_memory", "worker_memory", "timeout", "output"),
                "Reopen output with the expected format and validate geometry."),
         Engine("media.ffmpeg", "app.adapters.media", ("ffmpeg", "ffprobe"), (),
                "Bounded container signature and isolated demuxer/stream probe", ("probe_bytes", "streams", "timeout", "worker_memory", "output"),
@@ -94,7 +94,7 @@ class Edge:
     requires: tuple[str, ...] = ()
     operation: str = "convert"
     options: tuple[str, ...] = ()
-    status: Status = "verified"
+    status: Status = "implemented"
 
     def usable(self, characteristics: dict) -> bool:
         return self.available and all(characteristics.get(key) is True for key in self.requires)
@@ -107,10 +107,16 @@ class Edge:
 @cache
 def codecs_available(source: str, destination: str) -> bool:
     codecs = {ADVANCED_IMAGES[kind].codec for kind in (source, destination) if kind in ADVANCED_IMAGES} - {None}
-    if not codecs:
-        return True
-    from PIL import features
-    return all(features.check(codec) for codec in codecs)
+    standard = {"jpg": "jpg", "png": "zlib", "webp": "webp"}
+    codecs.update(standard[kind] for kind in (source, destination) if kind in standard)
+    if codecs:
+        from PIL import features
+        if not all(features.check(codec) for codec in codecs):
+            return False
+    if destination == "heic":
+        from pillow_heif import libheif_info
+        return bool(libheif_info().get("HEIF"))
+    return True
 
 
 def direct_edge(source: str, destination: str) -> Edge:
@@ -120,8 +126,7 @@ def direct_edge(source: str, destination: str) -> Edge:
     if category == "Images":
         behavior, fidelity = image_fidelity(source, destination)
         return Edge(f"{source}.to.{destination}", source, destination, engine, behavior, fidelity,
-                    options=image_options(source, destination),
-                    status="implemented" if source in ADVANCED_IMAGES or destination in ADVANCED_IMAGES else "verified")
+                    options=image_options(source, destination))
     elif category == "Documents":
         behavior, fidelity = "rendering", "Produces a PDF; editable document structure and some layout may be lost."
     elif destination in AUDIO_OUTPUTS:
@@ -162,5 +167,10 @@ def name_hint(extension: str) -> str | None:
     return "pdf" if extension == "pdf" else INPUT_FORMATS[extension].slug if extension in INPUT_FORMATS else None
 
 
-def public_edge(edge: Edge) -> dict:
-    return dict(asdict(edge), available=edge.available)
+def public_edge(edge: Edge, characteristics: dict | None = None) -> dict:
+    data = dict(asdict(edge), available=edge.available)
+    if characteristics is not None and not can_preserve_sequence(characteristics):
+        data["options"] = tuple(option for option in edge.options if option != "preserve_sequence")
+    if "preserve_sequence" in data["options"]:
+        data["sequence_fidelity"] = SEQUENCE_FIDELITY[edge.source, edge.destination]
+    return data

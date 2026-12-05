@@ -99,3 +99,17 @@ def test_separately_retained_report_must_match_candidate(tmp_path):
     oci_release.certify(evidence, layout, "amd64", REVISION)
     with pytest.raises(ValueError, match="separately retained report"):
         oci_release.assemble(tmp_path, tmp_path / "release", REVISION, reports)
+
+
+def test_independent_native_scan_preserves_the_release_gate(tmp_path):
+    evidence, layout, _, scan = bundle(tmp_path, "amd64")
+    with pytest.raises(ValueError, match="Missing independent native component scan"):
+        oci_release.certify(evidence, layout, "amd64", REVISION, require_native=True)
+    scan["NativeComponents"] = {
+        "descriptor": {"db": {"status": {"valid": True}}},
+        "matches": [{"vulnerability": {"id": "CVE-TEST", "severity": "Critical"}}],
+    }
+    oci_release.write_json(evidence / "scan.json", scan)
+    with pytest.raises(ValueError, match="HIGH/CRITICAL native finding"):
+        oci_release.certify(evidence, layout, "amd64", REVISION, require_native=True)
+    assert not (evidence / "qualification.json").exists()

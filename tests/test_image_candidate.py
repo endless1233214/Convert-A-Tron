@@ -1,11 +1,17 @@
 """Fidelity and bounded rejection through the isolated legacy HTTP candidate."""
 import io
+import json
 import struct
+
+import pytest
 
 from PIL import Image, ImageCms
 import httpx
 
 from test_candidate import BASE_URL, convert, pytestmark
+from image_fixtures import check_sequence_output, sequence_sample
+from app.image_formats import heic_output_signature
+from app.image_options import SEQUENCE_FIDELITY
 
 
 def image_bytes(im, format, **options):
@@ -97,3 +103,85 @@ def test_rejects_truncation_dimensions_pixels_and_frame_limits():
     for data in (b"qoif", b"P5\n33000 1\n255\n", b"P6\n15000 16000\n255\n", sequence):
         result = request("untrusted.png", data, "png", "")
         assert result.status_code == 422, result.text
+
+
+@pytest.mark.parametrize("source,destination", SEQUENCE_FIDELITY,
+                         ids=[f"{source}.to.{destination}" for source, destination in SEQUENCE_FIDELITY])
+def test_preserved_sequence(source, destination):
+    original = sequence_sample(source)
+    settings = {"preserve_sequence": True}
+    if destination == "webp":
+        settings["lossless"] = True
+    response = request(f"sample.{source}", original, destination, json.dumps(settings))
+    assert response.status_code == 200, response.text
+    check_sequence_output(response.content, source, destination, original)
+
+
+@pytest.mark.parametrize("loop", [0, None])
+def test_gif_infinite_and_single_play(loop):
+    sample = sequence_sample("gif", loop=loop) if loop is not None else sequence_sample("gif")
+    if loop is None:
+        start = sample.index(b"\x21\xff\x0bNETSCAPE2.0")
+        sample = sample[:start] + sample[start + 19:]
+    response = request("animated.gif", sample, "webp", '{"preserve_sequence":true,"lossless":true}')
+    assert response.status_code == 200, response.text
+    check_sequence_output(response.content, "gif", "webp", sample)
+
+
+def test_heic_color_orientation_and_metadata():
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    orientation = Image.Exif()
+    orientation[274] = 6
+    orientation[270] = "Private description"
+    original = image_bytes(Image.new("RGBA", (33, 48), (24, 160, 72, 40)), "PNG",
+                           icc_profile=profile, exif=orientation)
+    for quality, strip in ((1, True), (100, False)):
+        response = request("oriented.png", original, "heic", json.dumps({"quality": quality, "strip_metadata": strip}))
+        assert response.status_code == 200, response.text
+        assert response.headers["content-type"].split(";")[0] == "image/heic"
+        assert heic_output_signature(response.content[:32])
+        with Image.open(io.BytesIO(response.content)) as encoded:
+            assert encoded.size == (48, 33) and encoded.n_frames == 1
+            assert encoded.info["bit_depth"] == 8
+            assert encoded.info.get("icc_profile") == (None if strip else profile)
+            assert 270 not in encoded.getexif() and 274 not in encoded.getexif()
+            assert abs(encoded.getpixel((0, 0))[-1] - 40) <= 2
+        decoded = request("roundtrip.heic", response.content, "png", "")
+        assert decoded.status_code == 200, decoded.text
+        with Image.open(io.BytesIO(decoded.content)) as image:
+            assert image.size == (48, 33) and image.mode == "RGBA"
+
+
+def test_unsupported_sequence_options_and_poster():
+    sample = sequence_sample("webp")
+    assert request("sample.webp", sample, "gif", '{"preserve_sequence":true}').status_code == 400
+    assert request("sample.webp", sample, "png", '{"preserve_sequence":true,"frame":1}').status_code == 400
+    still = image_bytes(Image.new("RGB", (64, 48)), "PNG")
+    assert request("still.png", still, "webp", '{"preserve_sequence":true}').status_code == 400
+    poster = sequence_sample("png", default_image=True, duration=[70, 110], disposal=[0, 0], blend=[0, 0])
+    assert request("poster.apng", poster, "webp", '{"preserve_sequence":true}').status_code == 400
+    assert request("poster.apng", poster, "webp", '{"frame":1}').status_code == 200
+    direct = request("sample.webp", sample, "png", "")
+    assert direct.status_code == 200
+    with Image.open(io.BytesIO(direct.content)) as image:
+        assert image.n_frames == 1
+
+
+def test_sequence_rejects_unrepresentable_delays():
+    sample = sequence_sample("gif", duration=[0, 70, 110])
+    assert request("short.gif", sample, "webp", '{"preserve_sequence":true}').status_code == 422
+
+
+def test_sequence_frame_memory_limit():
+    frames = [Image.new("RGB", (3072, 3072), color) for color in ("red", "blue")]
+    original = image_bytes(frames[0], "PNG", save_all=True, append_images=frames[1:], duration=[40, 70])
+    assert request("large.png", original, "webp", '{"preserve_sequence":true}').status_code == 422
+    assert request("large.png", original, "webp", '{"frame":1}').status_code == 200
+
+
+def test_cumulative_decoded_pixel_limit():
+    frames = [Image.new("L", (5500, 5000), level) for level in (0, 80, 160)]
+    sample = image_bytes(frames[0], "PNG", save_all=True, append_images=frames[1:], duration=40)
+    response = request("large.apng", sample, "webp", '{"preserve_sequence":true}')
+    assert response.status_code == 422
+    assert "malformed" in response.json()["detail"].lower()

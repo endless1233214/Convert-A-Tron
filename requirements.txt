@@ -3,6 +3,6 @@ starlette==1.10.0
 uvicorn[standard]==0.54.0
 python-multipart==0.0.32
 Pillow==13.0.0
-pillow-heif==1.8.1
+pillow-heif==1.9.0
 pypdf==7.2.0
 olefile==0.47

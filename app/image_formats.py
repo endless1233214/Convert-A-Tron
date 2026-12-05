@@ -33,6 +33,11 @@ def iso_brands(head: bytes) -> set[bytes]:
     return {head[8:12], *(head[i:i + 4] for i in range(16, min(length, len(head)) - 3, 4))}
 
 
+def heic_output_signature(head: bytes) -> bool:
+    # The writer emits a single HEVC-coded still with an HEIC major brand.
+    return head[4:8] == b"ftyp" and head[8:12] == b"heic"
+
+
 def tga_header(head: bytes) -> bool:
     # TGA has no leading magic. Accept only true-color, 24/32-bit image types
     # with no palette, after checking formats with distinctive headers.

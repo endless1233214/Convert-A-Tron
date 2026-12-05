@@ -1,6 +1,6 @@
 set -eu
 
-version=8.1.4
+version=9.1
 fingerprint=FCF986EA15E6E293A5644F10B4322F04D67658D8
 archive="ffmpeg-$version.tar.xz"
 prefix=/opt/ffmpeg
@@ -10,7 +10,7 @@ trap 'rm -rf "$GNUPGHOME"' EXIT
 curl -fsSLO https://ffmpeg.org/ffmpeg-devel.asc
 curl -fsSLO "https://ffmpeg.org/releases/$archive"
 curl -fsSLO "https://ffmpeg.org/releases/$archive.asc"
-printf '%s  %s\n' 8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac "$archive" | sha256sum --check
+printf '%s  %s\n' 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433 "$archive" | sha256sum --check
 gpg --batch --import ffmpeg-devel.asc
 gpg --batch --export "$fingerprint" > release.gpg
 gpgv --keyring "$PWD/release.gpg" "$archive.asc" "$archive"

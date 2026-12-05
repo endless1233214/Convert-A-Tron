@@ -243,7 +243,7 @@ async def identify_upload(request: Request):
     warning = warning_for(extension, detected)
     choices = options_for(format_id, detected["characteristics"]) if detected["status"] == "identified" else []
     payload = {**detected, "warning": warning, "options": [
-        dict(public_edge(edge), label=OUTPUT_LABELS.get(edge.destination, "PNG pages (ZIP)")) for edge in choices
+        dict(public_edge(edge, detected["characteristics"]), label=OUTPUT_LABELS.get(edge.destination, "PNG pages (ZIP)")) for edge in choices
     ]}
     headers = {"Cache-Control": "no-store"}
     if not choices:

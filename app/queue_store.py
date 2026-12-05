@@ -450,10 +450,12 @@ class QueueStore:
 
     def view_job(self, row) -> dict:
         dto = {key: row[key] for key in ('id','name','state','expires','edge','output','failure','retry_used')}
+        policy = row['policy'] or ''
+        dto['accepted_options'] = parse_options(policy.removeprefix(OPTIONS_POLICY)) if policy.startswith(OPTIONS_POLICY) else {}
         dto['cancellation_pending'] = row['cancel_reason'] is not None and row['state'] in ACTIVE
         detected = json.loads(row['detected']) if row['detected'] else None
-        if detected and row['state'] == 'ready':
-            detected['options'] = [public_edge(edge) for edge in
+        if detected and detected.get('status') == 'identified':
+            detected['options'] = [public_edge(edge, detected['characteristics']) for edge in
                                    options_for(detected['format'], detected['characteristics'])]
         dto['identification'] = detected
         return dto
@@ -497,7 +499,7 @@ class QueueStore:
             detected = json.loads(row['detected'])
             for edge in options_for(detected['format'], detected['characteristics']):
                 item = destinations.setdefault(edge.destination, {"output": edge.destination, "jobs": {}})
-                item["jobs"][row['id']] = public_edge(edge)
+                item["jobs"][row['id']] = public_edge(edge, detected['characteristics'])
         return {"id": batch, "outputs": list(destinations.values())}
 
     def mutation(self, owner: str, proof: bytes, scope: tuple[str, str, str], key: str) -> dict:
@@ -1009,7 +1011,7 @@ class QueueStore:
             return
         extension = row['name'].rpartition('.')[2] if '.' in row['name'] else ''
         warning = 'Filename extension differs from detected content' if extension and name_hint(extension) != detected['format'] else None
-        payload = detected | {'options': [public_edge(edge) for edge in options], 'warning': warning}
+        payload = detected | {'warning': warning}
         self.db.execute("UPDATE jobs SET state='ready',detected=?,failure=NULL WHERE id=?",
                         (json.dumps(payload, separators=(',', ':')), row['id']))
 
