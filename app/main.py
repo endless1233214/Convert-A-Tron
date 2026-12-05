@@ -23,6 +23,7 @@ from .jobs import JobAdmission, periodic_sweep, sweep_jobs
 from .registry import (BY_PAIR, CATEGORY_ENGINE, EDGES, ENGINES, INPUT_IDS, STANDALONE_ENGINES,
                        canonical_output, mime_types, name_hint, options_for, public_edge)
 from .landlock import prctl
+from .queue_api import QueueBoundary, queue_lifespan, router as queue_router
 from .staged import StagedUploads, owner_cookie
 from .storage import Storage
 from .uploads import files_for, parse_upload, stage_uploads, upload_name
@@ -43,7 +44,8 @@ async def lifespan(app: FastAPI):
             tasks.start_soon(periodic_sweep)
             tasks.start_soon(stages.periodic)
             try:
-                yield
+                async with queue_lifespan(app):
+                    yield
             finally:
                 tasks.cancel_scope.cancel()
     finally:
@@ -61,6 +63,8 @@ app = FastAPI(
     telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False},
 )
 app.add_middleware(JobAdmission)
+app.add_middleware(QueueBoundary)
+app.include_router(queue_router)
 app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"

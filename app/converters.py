@@ -16,13 +16,13 @@ def same_content(path: Path, expected: str) -> dict:
     return detected["characteristics"]
 
 
-def run_operation(operation: str, job: Path, extension: str, output: str) -> None:
+def run_operation(operation: str, job: Path, extension: str, output: str, *, retained: Path | None = None) -> None:
     if operation == "identify":
-        detected = identify(job / "input-0.upload")
+        detected = identify(retained if retained is not None else job / "input-0.upload")
         (job / "identification.json").write_text(json.dumps(detected), encoding="utf-8")
         return
 
-    source = job / f"input-0.{extension}"
+    source = retained if retained is not None else job / f"input-0.{extension}"
     destination = job / f"output.{output}"
     if operation == "convert":
         edge = BY_PAIR.get((extension, output))
@@ -42,6 +42,8 @@ def run_operation(operation: str, job: Path, extension: str, output: str) -> Non
             adapter.strip_image_metadata(source, destination)
             same_content(destination, output)
         elif operation == "merge-pdf":
+            if retained is not None:
+                raise ValueError("Merge requires multiple inputs")
             files = sorted(job.glob("input-*.pdf"), key=lambda p: int(p.stem.split("-")[1]))
             for file in files:
                 same_content(file, "pdf")

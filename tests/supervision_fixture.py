@@ -53,6 +53,11 @@ def normal(workspace: Path, source: Path) -> int:
     return 0
 
 
+def result(workspace: Path, source: Path) -> int:
+    (workspace / "output.png").write_bytes(PNG)
+    return 0
+
+
 def failure(workspace: Path, source: Path) -> int:
     return 1
 
@@ -233,14 +238,17 @@ def main(mode: str) -> None:
         print("PASS refused nested service", flush=True)
         return
     try:
-        with Lifetime.open(CONTROL, recovery=mode.startswith("recover")) as lifetime:
+        with Lifetime.open(CONTROL, recovery=mode.startswith("recover"), shutdown=lambda: None) as lifetime:
             if mode in ("reject", "recover-reject"):
                 raise AssertionError("Recovery or competing controller was accepted")
             if mode == "suite":
                 print(f"Landlock ABI {abi_version()} on {os.uname().machine}", flush=True)
                 suite(lifetime)
+                from app.retained_adapters import exercise
+                exercise(DATA, lifetime)
             elif mode in ("launcher", "api", "hold", "exec"):
                 ITEM.write_bytes(b"canonical")
+                prior = launch(lifetime, DATA / "previous", "result").wait() if mode == "launcher" else None
                 running = launch(lifetime, WORK, "descendants", timeout=30)
                 writing(WORK)
                 if mode == "launcher":
@@ -248,6 +256,13 @@ def main(mode: str) -> None:
                     finished = running.wait()
                     assert finished.outcome is Outcome.UNCERTAIN
                     denied_publication(finished)
+                    assert lifetime.shutdown_requested and prior.outcome is Outcome.SUCCESS
+                    denied_publication(prior)
+                    try:
+                        with prior.publication(prior.generation):
+                            raise AssertionError("Global supervision loss allowed final commit")
+                    except RuntimeError:
+                        pass
                     try:
                         lifetime.finish()
                         raise AssertionError("Uncertain lifetime marked clean")

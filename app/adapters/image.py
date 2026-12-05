@@ -21,8 +21,8 @@ def open_image(source: Path, expected: str) -> Image.Image:
     return image
 
 
-def convert_image(source: Path, destination: Path, output_format: str) -> None:
-    with open_image(source, source.suffix[1:]) as original:
+def convert_image(source: Path, destination: Path, output_format: str, *, input_format: str | None = None) -> None:
+    with open_image(source, input_format or source.suffix[1:]) as original:
         image = ImageOps.exif_transpose(original)
         if output_format == "jpg" and image.mode not in {"RGB", "L"}:
             rgba = image.convert("RGBA")
@@ -44,4 +44,4 @@ def strip_image_metadata(source: Path, destination: Path) -> None:
         clean.save(destination, format=original.format, **options)
 
 def convert(source: Path, destination: Path, input_format: str, output_format: str) -> None:
-    convert_image(source, destination, output_format)
+    convert_image(source, destination, output_format, input_format=input_format)

@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Provision disposable filesystems only. The application container has no privileges.
+set -euo pipefail
+image=$1
+mode=${2:-disk}
+source_mode=${3:-candidate}
+repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
+stage=$(mktemp -d "${RUNNER_TEMP:-/tmp}/cat-queue.XXXXXXXX")
+mounted=()
+cleanup() {
+    local index
+    for ((index=${#mounted[@]}-1; index>=0; index--)); do
+        sudo umount "${mounted[index]}" || return
+    done
+    rm -rf -- "$stage"
+}
+trap cleanup EXIT
+
+mount_flags=()
+provision() {
+    local group=$1 name size directory
+    mount_flags=()
+    for name in control data workspace other; do
+        size=96
+        if [[ $name == workspace ]]; then size=16; fi
+        case "$mode" in
+            tmpfs)
+                mount_flags+=(--tmpfs "/queue-$name:size=${size}m,nr_inodes=384,uid=568,gid=568,mode=0700")
+                ;;
+            disk)
+                directory="$stage/$group-$name"
+                mkdir "$directory"
+                fallocate -l "${size}M" "$directory.ext4"
+                mkfs.ext4 -q -F -m 0 -N 384 "$directory.ext4"
+                sudo mount -o loop,nosuid,nodev,noexec "$directory.ext4" "$directory"
+                mounted+=("$directory")
+                sudo rmdir "$directory/lost+found"
+                sudo chown 568:568 "$directory"
+                sudo chmod 0700 "$directory"
+                mount_flags+=(--mount "type=bind,src=$directory,dst=/queue-$name")
+                ;;
+            *) return 2 ;;
+        esac
+    done
+}
+source_flags=()
+if [[ $source_mode == current ]]; then
+    source_flags+=(--mount "type=bind,src=$repo/app,dst=/app/app,readonly")
+fi
+run() {
+    docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges=true \
+        --memory 768m --pids-limit 64 --tmpfs /tmp:size=16m,mode=1777 \
+        --env "QUEUE_MODE=$mode" --env QUEUE_INITIALIZE=1 --env QUEUE_ORIGIN=https://queue.example.test:9443 \
+        --env QUEUE_CONTROL_DIR=/queue-control --env QUEUE_DATA_DIR=/queue-data --env QUEUE_WORKSPACE_DIR=/queue-workspace \
+        --env QUEUE_CONTROL_LIMIT_MB=96 --env QUEUE_DATA_LIMIT_MB=96 --env QUEUE_WORKSPACE_LIMIT_MB=16 \
+        --env QUEUE_WORKSPACE_INODES=512 --env MAX_UPLOAD_MB=1 --env MAX_REQUEST_MB=2 \
+        --mount "type=bind,src=$repo/tests/queue_fixture.py,dst=/app/queue_fixture.py,readonly" \
+        "${mount_flags[@]}" "${source_flags[@]}" "$image" python /app/queue_fixture.py "$@"
+}
+provision primary
+run
+provision bootstrap
+run init-failure
+printf 'PASS queue qualification on %s mounts\n' "$mode"
