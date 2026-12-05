@@ -92,6 +92,8 @@ class QueueRunner:
                               else 'workspace_unavailable')
             return
         arguments = ('identify', 'upload', 'json') if route is None else (route.operation, route.source, route.destination)
+        if claim['raw_options']:
+            arguments += (claim['raw_options'],)
         self.store.fault('attempt_before_launch')
         running = await anyio.to_thread.run_sync(lambda: attempt.start(
             self.store.lifetime, 'app.retained_worker:run', claim['timeout'], arguments=arguments,

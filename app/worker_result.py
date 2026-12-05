@@ -13,6 +13,8 @@ from fastapi.responses import StreamingResponse
 
 from . import config
 from .jobs import Job
+from .image_formats import advanced_signature, tga_header
+from .image_options import MAX_IMAGE_FRAMES
 from .registry import INPUT_IDS
 
 CHUNK_BYTES = 128 * 1024
@@ -61,6 +63,8 @@ def load_identification(job: Job) -> dict:
         for key, value in fields.items():
             if key in FLAG_FIELDS and type(value) is bool:
                 continue
+            if key == "frames" and type(value) is int and 1 <= value <= MAX_IMAGE_FRAMES:
+                continue
             if key in NUMBER_FIELDS and type(value) is int and 1 <= value <= max(config.MAX_IMAGE_PIXELS, config.MAX_PDF_PAGES):
                 continue
             if key in TEXT_FIELDS and isinstance(value, str) and IDENTIFIER.fullmatch(value):
@@ -83,6 +87,12 @@ def matches_output(head: bytes, kind: str) -> bool:
         "flac": (b"fLaC",), "ogg": (b"OggS",), "mkv": (b"\x1a\x45\xdf\xa3",),
         "webm": (b"\x1a\x45\xdf\xa3",), "zip": (b"PK\x03\x04",), "pdf": (b"%PDF-",),
     }
+    if kind == "pcx":
+        return len(head) >= 4 and head[:4] == b"\x0a\x05\x01\x08"
+    if kind == "tga":
+        return tga_header(head)
+    if advanced_signature(head) == kind:
+        return True
     if kind in magics:
         return head.startswith(magics[kind])
     if kind in {"mp4", "mov", "m4a", "heic"}:

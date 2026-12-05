@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import signal
@@ -22,7 +23,7 @@ WORKER_ENV = {
 }
 
 
-async def run_worker(job: Job, operation: str, extension: str, output: str) -> int:
+async def run_worker(job: Job, operation: str, extension: str, output: str, options: dict | None = None) -> int:
     env = {key: os.environ[key] for key in WORKER_ENV if key in os.environ}
     env.update(HOME=str(job.path), TMPDIR=str(job.path), XDG_CONFIG_HOME=str(job.path / ".config"),
                XDG_CACHE_HOME=str(job.path / ".cache"), XDG_RUNTIME_DIR=str(job.path),
@@ -30,6 +31,7 @@ async def run_worker(job: Job, operation: str, extension: str, output: str) -> i
     with anyio.CancelScope(shield=True):
         process = await asyncio.create_subprocess_exec(
             sys.executable, "-m", "app.worker", operation, str(job.path), extension, output, str(os.getpid()),
+            json.dumps(options or {}, separators=(",", ":")),
             cwd=APP_ROOT, env=env, start_new_session=True, stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             pass_fds=(job.lock,),
@@ -62,10 +64,10 @@ async def worker_slot(request: Request):
 
 
 async def convert_job(request: Request, job: Job, operation: str, extension: str, output: str,
-                      *, borrowed: bool = False) -> None:
+                      *, borrowed: bool = False, options: dict | None = None) -> None:
     if not borrowed:
         async with worker_slot(request):
-            await convert_job(request, job, operation, extension, output, borrowed=True)
+            await convert_job(request, job, operation, extension, output, borrowed=True, options=options)
         return
     disconnected = False
     code = None
@@ -80,7 +82,7 @@ async def convert_job(request: Request, job: Job, operation: str, extension: str
     async with anyio.create_task_group() as tasks:
         tasks.start_soon(watch)
         try:
-            code = await run_worker(job, operation, extension, output)
+            code = await run_worker(job, operation, extension, output, options)
         except TimeoutError:
             code = 124
         except OSError:

@@ -19,9 +19,11 @@ from starlette.requests import ClientDisconnect
 from . import config
 from .execution import convert_job, worker_slot
 from .formats import CATEGORIES, FORMATS, INPUT_FORMATS, OUTPUT_LABELS
+from .image_formats import ADVANCED_IMAGES
+from .image_options import parse_options, validate_options
 from .jobs import JobAdmission, periodic_sweep, sweep_jobs
 from .registry import (BY_PAIR, CATEGORY_ENGINE, EDGES, ENGINES, INPUT_IDS, STANDALONE_ENGINES,
-                       canonical_output, mime_types, name_hint, options_for, public_edge)
+                       available_outputs, canonical_output, mime_types, name_hint, options_for, public_edge)
 from .landlock import prctl
 from .queue_api import HEADERS as QUEUE_HEADERS, QueueBoundary, queue_lifespan, router as queue_router
 from .queue_store import MAX_OWNER_JOBS
@@ -108,7 +110,7 @@ def index(request: Request) -> Response:
     for category in CATEGORIES:
         cards = []
         for spec in FORMATS.values():
-            if spec.category != category:
+            if spec.category != category or (spec.slug in ADVANCED_IMAGES and not available_outputs(spec.slug)):
                 continue
             cards.append(
                 f'<a class="format-card" href="/convert/{spec.slug}">'
@@ -126,10 +128,10 @@ def index(request: Request) -> Response:
 @app.get("/convert/{input_format}", response_class=HTMLResponse)
 def converter_page(input_format: str) -> str:
     spec = INPUT_FORMATS.get(input_format.lower())
-    if spec is None:
+    if spec is None or (spec.slug in ADVANCED_IMAGES and not available_outputs(spec.slug)):
         raise HTTPException(404, "That input format is not supported")
     options = "".join(
-        f'<option value="{escape(output)}">{escape(OUTPUT_LABELS[output])}</option>' for output in spec.outputs
+        f'<option value="{escape(output)}">{escape(OUTPUT_LABELS[output])}</option>' for output in available_outputs(spec.slug)
     )
     return render_template(
         "convert.html",
@@ -176,7 +178,7 @@ def capabilities() -> dict:
         "scratch_mode": config.SCRATCH_MODE,
         "operations": ["convert", *STANDALONE_ENGINES, "identify", "convert-staged", "cancel-staged"],
         "input_formats": list(FORMATS),
-        "conversions": {spec.slug: {"extensions": spec.extensions, "outputs": spec.outputs, "status": "implemented"}
+        "conversions": {spec.slug: {"extensions": spec.extensions, "outputs": available_outputs(spec.slug), "status": "implemented"}
                         for spec in FORMATS.values()},
         "formats": {key: {"extensions": FORMATS[key].extensions if key in FORMATS else (key,),
                           "mimes": mime_types(key), "label": FORMATS[key].label if key in FORMATS else "PDF"}
@@ -211,14 +213,22 @@ def validate_detected(detected: dict) -> str:
     return detected["format"]
 
 
+def edge_settings(edge, raw: str, characteristics: dict) -> dict:
+    try:
+        return validate_options(edge.options, parse_options(raw), characteristics)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
 async def run_direct_edge(request: Request, job, detected: dict, output: str, stem: str, warning: str | None,
-                          *, borrowed: bool = False):
+                          *, borrowed: bool = False, raw_options: str = ""):
     source = validate_detected(detected)
     edge = BY_PAIR.get((source, output))
     if edge is None or not edge.usable(detected["characteristics"]):
         raise HTTPException(400, "This output is not available for the detected file and its tracks.")
+    settings = edge_settings(edge, raw_options, detected["characteristics"])
     (job.path / "input-0.upload").rename(job.path / f"input-0.{source}")
-    await convert_job(request, job, edge.operation, source, edge.destination, borrowed=borrowed)
+    await convert_job(request, job, edge.operation, source, edge.destination, borrowed=borrowed, options=settings)
     return download(job, output, f"{stem}.{output}", download_headers(warning))
 
 
@@ -247,35 +257,40 @@ async def identify_upload(request: Request):
     return response
 
 
-async def native_download_form(request: Request) -> tuple[str | None, str]:
+async def native_download_form(request: Request) -> tuple[str | None, str, str]:
     if request.headers.get("content-type", "").partition(";")[0].lower() != "application/x-www-form-urlencoded":
-        return None, request.headers.get("x-conversion-output", "")
+        return None, request.headers.get("x-conversion-output", ""), request.headers.get("x-conversion-options", "")
     raw = bytearray()
     try:
         async with asyncio.timeout(5):
             async for chunk in request.stream():
-                if len(raw) + len(chunk) > 256:
+                if len(raw) + len(chunk) > 1024:
                     raise ValueError("Request too large")
                 raw.extend(chunk)
-        fields = parse_qs(raw.decode("ascii"), max_num_fields=2, strict_parsing=True)
-        if set(fields) != {"upload_token", "output"} or any(len(values) != 1 for values in fields.values()):
+        fields = parse_qs(raw.decode("ascii"), max_num_fields=3, strict_parsing=True)
+        if (not {"upload_token", "output"} <= fields.keys() <= {"upload_token", "output", "options"}
+                or any(len(values) != 1 for values in fields.values())):
             raise ValueError("Unexpected fields")
     except (ValueError, TimeoutError, ClientDisconnect):
         raise HTTPException(400, "Invalid download form") from None
-    return fields["upload_token"][0], fields["output"][0]
+    return fields["upload_token"][0], fields["output"][0], fields.get("options", [""])[0]
 
 
 @app.post("/api/staged/convert")
 async def convert_staged(request: Request):
     stages = request.app.state.staged
-    form_token, requested = await native_download_form(request)
+    form_token, requested, raw_options = await native_download_form(request)
     token, lease = stages.authorized(request, form_token)
     async with worker_slot(request):
         output = canonical_output(requested)
-        if output not in {edge.destination for edge in options_for(lease.detected["format"], lease.detected["characteristics"])}:
+        characteristics = lease.detected["characteristics"]
+        edge = BY_PAIR.get((lease.detected["format"], output))
+        if edge is None or not edge.usable(characteristics):
             raise HTTPException(400, "This output is not available for the detected file and its tracks.")
+        edge_settings(edge, raw_options, characteristics)
         stages.claim(request, token, conversion=True)
-        result = await run_direct_edge(request, lease.job, lease.detected, output, lease.stem, lease.warning, borrowed=True)
+        result = await run_direct_edge(request, lease.job, lease.detected, output, lease.stem, lease.warning,
+                                       borrowed=True, raw_options=raw_options)
     result.delete_cookie(owner_cookie(token), path="/api/staged")
     return result
 
@@ -303,7 +318,8 @@ async def convert(request: Request):
             raise HTTPException(400, "Unsupported output format")
         job = await stage_uploads(request, uploads, ["upload"])
     detected = await identify_job(request, job)
-    return await run_direct_edge(request, job, detected, output, stem, warning_for(extension, detected))
+    return await run_direct_edge(request, job, detected, output, stem, warning_for(extension, detected),
+                                 raw_options=request.headers.get("x-conversion-options", ""))
 
 
 @app.post("/api/strip-metadata", openapi_extra=upload_schema())
@@ -314,7 +330,8 @@ async def strip_metadata(request: Request):
         job = await stage_uploads(request, uploads, ["upload"])
     detected = await identify_job(request, job)
     source = validate_detected(detected)
-    if source not in FORMATS or CATEGORY_ENGINE[FORMATS[source].category] != "images.pillow":
+    if (source not in FORMATS or source in ADVANCED_IMAGES
+            or CATEGORY_ENGINE[FORMATS[source].category] != "images.pillow"):
         raise HTTPException(400, "Choose a supported image")
     (job.path / "input-0.upload").rename(job.path / f"input-0.{source}")
     await convert_job(request, job, "strip-metadata", source, source)

@@ -18,6 +18,7 @@ from starlette.formparsers import MultiPartException
 from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse, Response
 
+from .image_options import parse_options
 from . import config
 from .queue_download import retained_download
 from .queue_runner import QueueRunner
@@ -131,14 +132,24 @@ def status_response(request: Request, body: dict) -> Response:
     return response
 
 
-async def batch_selections(request: Request) -> dict[str, str]:
+def valid_selection(selection) -> bool:
+    if isinstance(selection, dict):
+        return (
+            set(selection) == {"edge", "options"} and isinstance(selection["options"], dict)
+            and len(json.dumps(selection["options"], separators=(",", ":"))) <= 256
+            and isinstance(selection["edge"], str) and EDGE_ID.fullmatch(selection["edge"]) is not None
+        )
+    return isinstance(selection, str) and EDGE_ID.fullmatch(selection) is not None
+
+
+async def batch_selections(request: Request) -> dict[str, str | dict]:
     if header(request, "content-type").partition(";")[0].strip().lower() != "application/json":
         raise QueueError(415, "Use a JSON job-to-edge selection")
     raw = bytearray()
     try:
         async with asyncio.timeout(5):
             async for chunk in request.stream():
-                if len(raw) + len(chunk) > 2048:
+                if len(raw) + len(chunk) > 4096:
                     raise QueueError(413, "Batch selection exceeds its size limit")
                 raw.extend(chunk)
 
@@ -154,8 +165,7 @@ async def batch_selections(request: Request) -> dict[str, str]:
     except TimeoutError:
         raise QueueError(408, "Batch selection timed out") from None
     if (not isinstance(selections, dict) or not 1 <= len(selections) <= MAX_OWNER_JOBS
-            or any(not _identifier(job) or not isinstance(edge, str) or not EDGE_ID.fullmatch(edge)
-                   for job, edge in selections.items())):
+            or any(not _identifier(job) or not valid_selection(selection) for job, selection in selections.items())):
         raise QueueError(400, "Supply a bounded map of job IDs to edge IDs")
     return selections
 
@@ -397,10 +407,15 @@ async def schedule(request: Request, owner: str, job: str):
     store = request.app.state.queue
     retry = request.url.path.endswith('/retry')
     edge = header(request, 'x-conversion-edge')
-    if (not retry and not EDGE_ID.fullmatch(edge)) or (retry and edge):
+    raw_options = header(request, 'x-conversion-options')
+    if (not retry and not EDGE_ID.fullmatch(edge)) or (retry and (edge or raw_options)):
         raise QueueError(400, 'Supply one conversion edge when scheduling')
+    try:
+        options = parse_options(raw_options)
+    except ValueError as exc:
+        raise QueueError(400, str(exc)) from None
     dto = await store.call(store.schedule, owner, proof_for(request, owner), job, edge, retry,
-                           mutation_key(request, required=False))
+                           mutation_key(request, required=False), options)
     request.app.state.queue_runner.notify()
     return result(dto, 202)
 

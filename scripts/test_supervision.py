@@ -45,7 +45,8 @@ def run_suite(image: str, *, mount_source: bool = False) -> None:
     base = [*BASE, "--tmpfs=/tmp:size=64m,mode=1777", "--tmpfs=/bounded:size=64k,nr_inodes=32,mode=0700,uid=568,gid=568",
             "--mount", f"type=bind,src={FIXTURE},dst=/app/app/supervision_fixture.py,readonly",
             "--mount", f"type=bind,src={ROOT / 'tests' / 'retained_adapters.py'},dst=/app/app/retained_adapters.py,readonly",
-            "--mount", f"type=bind,src={ROOT / 'tests' / 'retained_matrix.py'},dst=/app/app/retained_matrix.py,readonly"]
+            "--mount", f"type=bind,src={ROOT / 'tests' / 'retained_matrix.py'},dst=/app/app/retained_matrix.py,readonly",
+            "--mount", f"type=bind,src={ROOT / 'tests' / 'image_fixtures.py'},dst=/app/app/image_fixtures.py,readonly"]
     if mount_source:
         # Local development can reuse dependencies from the verified 004A image.
         # Candidate CI intentionally tests the source already inside the built image.

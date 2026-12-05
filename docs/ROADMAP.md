@@ -42,3 +42,5 @@ Design restart-safe authorized job records, fair scheduling, bounded batch fan-o
 - Add explicit multi-step conversion planning and fidelity warnings, asynchronous jobs with progress and cancellation, batch processing, opt-in hardware acceleration, stronger worker isolation, and authorized storage-to-storage conversions in separately reviewed milestones.
 
 See [Architecture](ARCHITECTURE.md) for the design boundaries and capability state definitions.
+
+005A adds explicit PNG routes for nine image formats, bounded frame selection and typed options. The next image milestone should qualify HEIC output and select limited animation-preserving routes. Use decoded output fidelity and the installed native codecs to decide further expansion. [005A scope and evidence](005a-advanced-images.md)

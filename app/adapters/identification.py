@@ -10,6 +10,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 from .. import config
+from ..image_formats import advanced_signature, iso_brands, tga_header
 
 SIGNATURE_BYTES = 8192
 MAX_ZIP_ENTRIES = 2048
@@ -47,16 +48,12 @@ def image_signature(head: bytes) -> str | None:
     return None
 
 
-def iso_brands(head: bytes) -> set[bytes]:
-    length = int.from_bytes(head[:4], "big")
-    return {head[8:12], *(head[i:i + 4] for i in range(16, min(length, len(head)) - 3, 4))}
-
-
 def probe_image(path: Path, format_id: str) -> dict:
-    from .image import open_image
+    from .image import frame_count, open_image
     with open_image(path, format_id) as image:
+        frames = frame_count(image, format_id)
         return result("identified", format_id, width=image.width, height=image.height,
-                      animated=bool(getattr(image, "is_animated", False)))
+                      animated=frames > 1, frames=frames)
 
 
 def probe_pdf(path: Path) -> dict:
@@ -235,7 +232,9 @@ def identify(path: Path) -> dict:
     with path.open("rb") as stream:
         head = stream.read(SIGNATURE_BYTES)
     try:
-        if kind := image_signature(head):
+        if kind := image_signature(head) or advanced_signature(head):
+            if kind == "ico" and not 1 <= int.from_bytes(head[4:6], "little") <= 64:
+                return result("unsupported", kind)
             return probe_image(path, kind)
         if b"%PDF-" in head[:1024]:
             return probe_pdf(path)
@@ -245,6 +244,8 @@ def identify(path: Path) -> dict:
             return probe_ole(path)
         if match := media_signature(head):
             return probe_media(path, *match)
+        if tga_header(head):
+            return probe_image(path, "tga")
     except (MemoryError, RecursionError):
         return result("unsupported")
     except Exception:

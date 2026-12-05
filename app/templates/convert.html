@@ -18,11 +18,13 @@
         <p>$conversion_note</p>
         <ul class="trust-list"><li>No account required</li><li>No analytics or telemetry</li><li>Temporary files are automatically deleted</li></ul>
       </div>
-      <form class="card converter-card" data-endpoint="/api/convert">
+      <form class="card converter-card" data-endpoint="/api/convert" data-source="$format_slug">
         <div class="file-mark">.$format_slug</div>
         <h2>Choose your $format_label file</h2>
         <label class="file-picker">Source file<input type="file" name="file" accept="$accept" required></label>
         <label>Convert to<select name="output_format" required>$output_options</select></label>
+        <p data-fidelity hidden></p>
+        <details data-image-settings hidden><summary>Image options</summary><div></div></details>
         <button>Convert & download</button>
         <div class="status" aria-live="polite"></div>
       </form>

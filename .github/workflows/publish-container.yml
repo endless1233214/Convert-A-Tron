@@ -134,6 +134,8 @@ jobs:
           python -m pytest -q | tee evidence/regression.txt
           docker compose -f docker-compose.yml config --quiet
           docker compose -f compose.dockge.yml config --quiet
+          docker run -i --rm --pull never --network none --entrypoint python "convert-a-tron:qualified-$ARCH" \
+            - < scripts/image_inventory.py > evidence/image-inventory.json
           sh scripts/test_candidate.sh "convert-a-tron:qualified-$ARCH" | tee -a evidence/regression.txt
           python scripts/test_supervision.py "convert-a-tron:qualified-$ARCH" | tee -a evidence/regression.txt
           bash scripts/test_queue_store.sh "convert-a-tron:qualified-$ARCH" disk | tee -a evidence/regression.txt

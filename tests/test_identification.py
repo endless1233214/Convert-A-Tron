@@ -13,7 +13,8 @@ from pypdf import PdfWriter
 from app import config, main, uploads
 from app.adapters.identification import MAX_ZIP_ENTRIES, identify
 from app.formats import FORMAT_SPECS
-from app.registry import DIRECT_EDGES, options_for
+from app.image_formats import ADVANCED_IMAGES
+from app.registry import DIRECT_EDGES, available_outputs, options_for
 from app.staged import owner_cookie
 
 
@@ -48,11 +49,13 @@ def headers(token, output="jpg"):
 
 
 def test_graph_preserves_all_123_direct_edges():
-    assert len(DIRECT_EDGES) == 123
+    assert sum(edge.source not in ADVANCED_IMAGES and edge.destination not in ADVANCED_IMAGES
+               for edge in DIRECT_EDGES) == 123
+    assert len(DIRECT_EDGES) == 141
     assert {(edge.source, edge.destination) for edge in DIRECT_EDGES} == {
         (spec.slug, output) for spec in FORMAT_SPECS for output in spec.outputs
     }
-    assert len({edge.id for edge in DIRECT_EDGES}) == 123
+    assert len({edge.id for edge in DIRECT_EDGES}) == 141
     assert all(edge.fidelity for edge in DIRECT_EDGES)
 
 
@@ -62,7 +65,7 @@ def test_identify_mismatch_and_convert_without_another_upload(client):
     assert "no-store" == response.headers["cache-control"]
     assert data["format"] == "png" and data["warning"]
     assert data["characteristics"]["width"] == 24
-    assert set(edge["destination"] for edge in data["options"]) == {"jpg", "webp", "bmp", "gif", "tiff"}
+    assert set(edge["destination"] for edge in data["options"]) == set(available_outputs("png"))
     entries = list(config.JOBS_DIR.iterdir())
     assert len(entries) == 1 and (entries[0] / "input-0.upload").read_bytes() == png_bytes()
     token = data["upload_token"]

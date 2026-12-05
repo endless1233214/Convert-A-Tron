@@ -22,6 +22,12 @@ The shared kernel, UID and namespace still matter. Landlock does not hide every 
 
 The 004B queue uses a separate HTTPS instance and one hard-capped workspace. A serialized SQLite actor claims work before launch, while a runner performs input verification, waiting, hashing and file copying outside the async request loop. It alternates identification and conversion when both stages are eligible, and rotates among owners with FIFO ordering within each stage. The foreground launcher and private container lifetime fence protect cleanup and recovery. [Execution and recovery](004b-3-background-execution.md)
 
+## Image formats and option binding
+
+Advanced image descriptors define canonical names, MIME hints and Pillow codecs. The direct registry lists explicit pairs and exposes the same data to the dedicated pages, universal identification, API and batch queue. Header checks precede the selected Pillow parser. The image worker validates geometry, frame bounds and decoded output before the HTTP or queue publication path can access it.
+
+Execution settings are typed JSON values bound to the selected edge. Legacy clients and jobs with default settings retain their original behavior. Jobs with explicit options store a versioned policy in the same transaction as the edge and output, and retries reuse that stored policy. The scheduler, worker and publication path validate the saved policy before acting. A rollback to an older image cannot execute jobs using the newer settings policy.
+
 ## Design for later milestones
 
 - **Adapter growth.** Add engines through the graph and isolate them individually before widening input support. See the [capability registry](CAPABILITIES.md) for the current boundaries.
