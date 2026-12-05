@@ -1,0 +1,150 @@
+"""Run all registered direct edges under actual retained-worker isolation."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import shutil
+import uuid
+import subprocess
+import wave
+import zipfile
+from pathlib import Path
+
+from PIL import Image
+from pillow_heif import from_pillow
+from pypdf import PdfReader, PdfWriter
+
+from app.formats import IMAGE_OUTPUTS
+from app.registry import BY_PAIR, DIRECT_EDGES, PDF_RENDER, name_hint, options_for
+from app.retained_adapters import odt
+from app.supervision import Attempt, Outcome
+
+WAV = 'sample.wav'
+TEXT = 'Retained input fixture'
+
+
+def run_tool(*args):
+    proc = subprocess.run(args, capture_output=True, timeout=20)
+    if proc.returncode:
+        raise RuntimeError(f'{args[0]} fixture generation failed: {proc.stderr.decode(errors="replace")}')
+
+
+def office_seed(kind: str) -> bytes:
+    if kind == 'odt':
+        return odt()
+    kind_name = 'spreadsheet' if kind == 'ods' else 'presentation'
+    pkg = f'application/vnd.oasis.opendocument.{kind_name}'
+    body = ('<office:spreadsheet><table:table table:name="Sheet"><table:table-row><table:table-cell office:value-type="string">'
+            f'<text:p>{TEXT}</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet>' if kind == 'ods'
+            else '<office:presentation><draw:page draw:name="Slide"><draw:frame svg:width="4cm" svg:height="2cm">'
+                 f'<draw:text-box><text:p>{TEXT}</text:p></draw:text-box></draw:frame></draw:page></office:presentation>')
+    content = ('<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+               'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" '
+               'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
+               'xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" '
+               'xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" office:version="1.2">'
+               f'<office:body>{body}</office:body></office:document-content>')
+    manifest = ('<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">'
+                f'<manifest:file-entry manifest:full-path="/" manifest:media-type="{pkg}"/>'
+                '<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>'
+                '</manifest:manifest>')
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, 'w') as z:
+        z.writestr('mimetype', pkg)
+        z.writestr('content.xml', content)
+        z.writestr('META-INF/manifest.xml', manifest)
+    return output.getvalue()
+
+
+def fixtures(folder: Path) -> dict:
+    image = Image.new('RGB', (64, 48), 'green')
+    for kind in IMAGE_OUTPUTS:
+        image.save(folder / f'sample.{kind}', format={'jpg': 'JPEG', 'tiff': 'TIFF'}.get(kind, kind.upper()))
+    from_pillow(image).save(folder / 'sample.heic')
+    with wave.open(str(folder / WAV), 'wb') as out:
+        out.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+        out.writeframes(bytes(16000))
+    for kind, codec in {'flac':'flac','mp3':'libmp3lame','ogg':'libvorbis','aac':'aac','m4a':'aac'}.items():
+        run_tool('ffmpeg','-v','error','-i',str(folder / WAV),'-c:a',codec,str(folder / f'sample.{kind}'))
+    for kind, (codec, acodec) in {'mp4':('libx264','aac'),'mkv':('libx264','aac'),'mov':('libx264','aac'),
+                                 'webm':('libvpx-vp9','libopus'),'avi':('mpeg4','libmp3lame')}.items():
+        run_tool('ffmpeg','-v','error','-f','lavfi','-i','color=blue:s=64x48:r=10:d=0.5',
+                 '-i',str(folder / WAV),'-shortest','-c:v',codec,'-threads','1','-c:a',acodec,str(folder / f'sample.{kind}'))
+    run_tool('ffmpeg','-v','error','-f','lavfi','-i','color=blue:s=64x48:r=10:d=0.5',
+             '-c:v','libx264','-threads','1',str(folder / 'silent.mp4'))
+    for kind in ('odt','ods','odp'):
+        (folder / f'sample.{kind}').write_bytes(office_seed(kind))
+    for spec in ('doc/odt/MS Word 97', 'docx/odt/Office Open XML Text', 'xls/ods/MS Excel 97',
+                 'xlsx/ods/Calc MS Excel 2007 XML', 'ppt/odp/MS PowerPoint 97', 'pptx/odp/Impress MS PowerPoint 2007 XML'):
+        extension, source, filter_name = spec.split('/')
+        run_tool('env', f'HOME={folder}', 'libreoffice', f'-env:UserInstallation={(folder / "profile").as_uri()}', '--headless',
+                 '--convert-to', f'{extension}:{filter_name}', '--outdir', str(folder), str(folder / f'sample.{source}'))
+    pdf = PdfWriter()
+    pdf.add_blank_page(width=144, height=144)
+    with (folder / 'sample.pdf').open('wb') as out:
+        pdf.write(out)
+    return {p.suffix[1:]: p for p in folder.glob('sample.*')}
+
+
+def execute(lifetime, parent, source, args):
+    with_source = hashlib.sha256(source.read_bytes()).hexdigest()
+    before = source.stat()
+    attempt = Attempt.create(parent / uuid.uuid4().hex, source).start(lifetime, 'app.retained_worker:run', 20, arguments=args).wait()
+    assert attempt.outcome is Outcome.SUCCESS, (args, attempt.outcome)
+    if args[0] == 'identify':
+        data = json.loads((attempt.attempt.path / 'identification.json').read_bytes())
+    else:
+        kind = args[2]
+        with attempt.verified_result(kind) as (fd, size, digest):
+            raw = os.read(fd, size)
+            assert len(raw) == size and hashlib.sha256(raw).hexdigest() == digest
+            if kind == 'pdf':
+                assert len(PdfReader(io.BytesIO(raw)).pages) >= 1
+            elif kind == 'zip':
+                with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                    assert archive.namelist() == ['page-1.png']
+            elif kind in IMAGE_OUTPUTS:
+                with Image.open(io.BytesIO(raw)) as image:
+                    assert image.size == (64, 48)
+        data = None
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == with_source and source.stat().st_ctime_ns == before.st_ctime_ns
+    shutil.rmtree(attempt.attempt.path)
+    return data
+
+
+def exercise_matrix(base: Path, lifetime):
+    source_dir = base / 'fixtures'
+    source_dir.mkdir(mode=0o700)
+    samples = fixtures(source_dir)
+    isolated = base / 'inputs'
+    isolated.mkdir(mode=0o700)
+    canonical = {}
+    kinds = {edge.source for edge in (*DIRECT_EDGES, PDF_RENDER)}
+    for kind in sorted(kinds):
+        fixture = samples[kind]
+        # Exercise true canonical names with no trusted extension.
+        path = isolated / str(len(canonical))
+        path.write_bytes(fixture.read_bytes())
+        path.chmod(0o400)
+        canonical[kind] = path
+        data = execute(lifetime, base, path, ('identify','upload','json'))
+        assert data['format'] == kind and data['status'] == 'identified', data
+    for edge in (*DIRECT_EDGES, PDF_RENDER):
+        execute(lifetime, base, canonical[edge.source], (edge.operation,edge.source,edge.destination))
+    silent = isolated / 'silent'
+    silent.write_bytes((source_dir / 'silent.mp4').read_bytes())
+    silent.chmod(0o400)
+    data = execute(lifetime, base, silent, ('identify','upload','json'))
+    options = options_for(data['format'], data['characteristics'])
+    assert options and BY_PAIR['mp4','mp3'] not in options
+    aliases = {'jpeg':'jpg', 'tif':'tiff', 'hif':'heic'}
+    for alias, kind in aliases.items():
+        alias_input = isolated / f'alias.{alias.upper()}'
+        alias_input.write_bytes(canonical[kind].read_bytes())
+        alias_input.chmod(0o400)
+        data = execute(lifetime, base, alias_input, ('identify','upload','json'))
+        assert data['format'] == name_hint(alias) == kind
+    assert len(DIRECT_EDGES) == 123
+    print('PASS retained matrix 123 direct pairs, PDF rendering, content identification and track exclusion', flush=True)

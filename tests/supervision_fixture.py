@@ -12,6 +12,7 @@ import time
 import uuid
 from pathlib import Path
 
+from app.landlock import file_identity
 from app.recovery_fence import Lifetime
 from app.supervision import Attempt, Outcome, require_container_foreground
 
@@ -180,6 +181,14 @@ def suite(lifetime: Lifetime) -> None:
     finally:
         signal.signal(signal.SIGCHLD, prior)
 
+    pinned = file_identity(ITEM.stat())
+    replacement = ITEM.with_suffix('.replacement')
+    replacement.write_bytes(b'canonical')
+    replacement.replace(ITEM)
+    swapped = Attempt.create(DATA / 'swapped-input', ITEM).start(
+        lifetime, 'app.supervision_fixture:result', 2, input_identity=pinned).wait()
+    assert swapped.outcome is Outcome.FAILURE
+    denied_publication(swapped)
     failed = launch(lifetime, DATA / "failed", "failure").wait()
     assert failed.outcome is Outcome.FAILURE
     denied_publication(failed)
@@ -246,6 +255,9 @@ def main(mode: str) -> None:
                 suite(lifetime)
                 from app.retained_adapters import exercise
                 exercise(DATA, lifetime)
+            elif mode == 'matrix':
+                from app.retained_matrix import exercise_matrix
+                exercise_matrix(DATA, lifetime)
             elif mode in ("launcher", "api", "hold", "exec"):
                 ITEM.write_bytes(b"canonical")
                 prior = launch(lifetime, DATA / "previous", "result").wait() if mode == "launcher" else None

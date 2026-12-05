@@ -12,6 +12,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from .landlock import file_identity
 from .recovery_fence import _identifier, _record
 from .storage import fs_bytes, mount_types
 
@@ -143,14 +144,17 @@ def assert_regular(fd: int, size: int | None = None) -> os.stat_result:
     return info
 
 
-def verify_input(path: Path, size: int, digest: str) -> None:
+def verify_input(path: Path, size: int, digest: str) -> tuple[int, int, int, int, int]:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     with os.fdopen(fd, "rb") as stream:
         before = assert_regular(stream.fileno(), size)
         actual = hashlib.file_digest(stream, "sha256").hexdigest()
         after = assert_regular(stream.fileno(), size)
-        if actual != digest or before.st_ctime_ns != after.st_ctime_ns:
+        identity = file_identity(before)
+        if (actual != digest or identity != file_identity(after)
+                or identity != file_identity(path.stat(follow_symlinks=False))):
             raise RuntimeError("Retained object integrity check failed")
+        return identity
 
 
 def remove_input(path: Path) -> None:

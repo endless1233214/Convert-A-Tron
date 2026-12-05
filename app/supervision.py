@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 from . import config
 from .execution import WORKER_ENV
 from .isolation import configure_worker, protect_worker_lifetime
-from .landlock import prctl
+from .landlock import file_identity, prctl
 from .worker_result import checked_fd, matches_output
 
 if TYPE_CHECKING:
@@ -51,6 +51,7 @@ class Outcome(IntEnum):
     FAILURE = 65
     CANCELLED = 66
     TIMEOUT = 67
+    STORAGE = 73
     UNCERTAIN = 70
 
 
@@ -95,7 +96,8 @@ class Attempt:
 
     @serialized
     def start(self, lifetime: Lifetime, entry: str, timeout: float,
-              *, workspace_limit: tuple[int, int] | None = None, arguments: tuple[str, ...] = ()) -> RunningAttempt:
+              *, workspace_limit: tuple[int, int] | None = None, arguments: tuple[str, ...] = (),
+              output_limit_mb: int | None = None, input_identity=None) -> RunningAttempt:
         """Start trusted application code under an open, dirty execution lifetime."""
         require_container_foreground()
         lifetime.require_active()
@@ -110,13 +112,18 @@ class Attempt:
         if not math.isfinite(timeout) or not 0 < timeout <= config.CONVERSION_TIMEOUT_SECONDS:
             raise ValueError("Invalid attempt deadline")
         env = {key: os.environ[key] for key in WORKER_ENV if key in os.environ}
+        if output_limit_mb is not None:
+            if not 0 < output_limit_mb <= config.MAX_OUTPUT_MB:
+                raise ValueError('Invalid output limit')
+            env['MAX_OUTPUT_MB'] = str(output_limit_mb)
         env.update(HOME=str(self.path), TMPDIR=str(self.path), XDG_CONFIG_HOME=str(self.path / ".config"),
                    XDG_CACHE_HOME=str(self.path / ".cache"), XDG_RUNTIME_DIR=str(self.path),
                    SAL_USE_VCLPLUGIN="svp")
         limits = workspace_limit or (0, 0)
         process = subprocess.Popen(
             [sys.executable, "-m", "app.supervision", str(os.getpid()), str(self.path), str(self.retained_input),
-             entry, str(timeout), str(limits[0]), str(limits[1]), *arguments],
+             entry, str(timeout), str(limits[0]), str(limits[1]),
+             ','.join(map(str,input_identity)) if input_identity is not None else '', *arguments],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
         )
         self._started = True
@@ -218,7 +225,7 @@ class FinishedAttempt:
                 os.lseek(fd, 0, os.SEEK_SET)
                 after = os.fstat(fd)
                 entry = os.stat(name, dir_fd=directory, follow_symlinks=False)
-                if _identity(before) != _identity(after) or _identity(after) != _identity(entry):
+                if file_identity(before) != file_identity(after) or file_identity(after) != file_identity(entry):
                     raise ValueError("Output identity changed")
                 if (expected_size is not None and size != expected_size
                         or expected_digest is not None and digest != expected_digest):
@@ -230,10 +237,6 @@ class FinishedAttempt:
                 os.close(fd)
         finally:
             os.close(directory)
-
-
-def _identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def _check_workspace(path: Path, limit: int, inode_limit: int) -> None:
@@ -251,7 +254,7 @@ def _check_workspace(path: Path, limit: int, inode_limit: int) -> None:
             raise RuntimeError("Workspace has no verified mount limit")
 
 
-def _work(parent: int, ready: int, attempt: Attempt, entry: str, args: tuple[str, ...]) -> None:
+def _work(parent: int, ready: int, attempt: Attempt, entry: str, args: tuple[str, ...], input_identity) -> None:
     try:
         os.setsid()
         protect_worker_lifetime(parent)
@@ -262,11 +265,11 @@ def _work(parent: int, ready: int, attempt: Attempt, entry: str, args: tuple[str
             os.dup2(null, fd)
         os.close(null)
         os.chdir(attempt.path)
-        configure_worker(attempt.path, retained_input=attempt.retained_input)
+        configure_worker(attempt.path, retained_input=attempt.retained_input, retained_identity=input_identity)
         module, function = entry.rsplit(":", 1)
         operation = getattr(importlib.import_module(module), function)
         result = operation(attempt.path, attempt.retained_input, *args)
-        os._exit(0 if result == 0 else 65)
+        os._exit(result if result in (0, 73) else 65)
     except BaseException:
         os._exit(65)
 
@@ -297,7 +300,7 @@ def _reap() -> Outcome | None:
 
 
 def _launch(parent: int, attempt: Attempt, entry: str, timeout: float, limit: int, inode_limit: int,
-            args: tuple[str, ...]) -> Outcome:
+            args: tuple[str, ...], input_identity) -> Outcome:
     if os.getppid() != parent:
         return Outcome.UNCERTAIN
     prctl(4, 0)
@@ -311,7 +314,7 @@ def _launch(parent: int, attempt: Attempt, entry: str, timeout: float, limit: in
     leader = os.fork()
     if leader == 0:
         os.close(reader)
-        _work(supervisor, writer, attempt, entry, args)
+        _work(supervisor, writer, attempt, entry, args, input_identity)
         os._exit(65)
     os.close(writer)
     try:
@@ -335,8 +338,11 @@ def _launch(parent: int, attempt: Attempt, entry: str, timeout: float, limit: in
                 break
             exited = os.waitid(os.P_PID, leader, os.WEXITED | os.WNOHANG | os.WNOWAIT)
             if exited is not None:
-                outcome = (Outcome.SUCCESS if exited.si_code == os.CLD_EXITED and exited.si_status == 0
-                           else Outcome.FAILURE)
+                outcome = Outcome.FAILURE
+                if exited.si_code == os.CLD_EXITED and exited.si_status in (0, 73):
+                    outcome = Outcome(exited.si_status)
+                elif exited.si_code == os.CLD_KILLED and exited.si_status in (signal.SIGXCPU, signal.SIGXFSZ):
+                    outcome = Outcome.TIMEOUT if exited.si_status == signal.SIGXCPU else Outcome.STORAGE
                 break
     finally:
         # WNOWAIT pins the numeric group ID until the last group signal. Reaping
@@ -347,9 +353,10 @@ def _launch(parent: int, attempt: Attempt, entry: str, timeout: float, limit: in
 
 if __name__ == "__main__":
     try:
-        parent, workspace, source, entry, timeout, limit, inode_limit, *args = sys.argv[1:]
+        parent, workspace, source, entry, timeout, limit, inode_limit, identity, *args = sys.argv[1:]
+        expected = tuple(map(int,identity.split(','))) if identity else None
         outcome = _launch(int(parent), Attempt(Path(workspace), Path(source)), entry,
-                          float(timeout), int(limit), int(inode_limit), tuple(args))
+                          float(timeout), int(limit), int(inode_limit), tuple(args), expected)
     except (OSError, RuntimeError, ValueError):
         outcome = Outcome.UNCERTAIN
     os.write(1, bytes([outcome]))

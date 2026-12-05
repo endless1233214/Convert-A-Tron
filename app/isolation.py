@@ -80,7 +80,7 @@ def disable_worker_network(*, retained_input: bool = False) -> None:
         seccomp.seccomp_release(context)
 
 
-def configure_worker(job=None, *, retained_input=None) -> None:
+def configure_worker(job=None, *, retained_input=None, retained_identity=None) -> None:
     resource.setrlimit(resource.RLIMIT_CPU, (config.CONVERSION_TIMEOUT_SECONDS, config.CONVERSION_TIMEOUT_SECONDS))
     output = config.MAX_OUTPUT_MB * config.MIB
     resource.setrlimit(resource.RLIMIT_FSIZE, (output, output))
@@ -93,7 +93,7 @@ def configure_worker(job=None, *, retained_input=None) -> None:
         if config.REQUIRE_WORKER_ISOLATION or retained_input is not None:
             if job is None:
                 raise RuntimeError("A private job directory is required")
-            restrict_filesystem(job, retained_input=retained_input)
+            restrict_filesystem(job, retained_input=retained_input, retained_identity=retained_identity)
     elif config.REQUIRE_WORKER_ISOLATION or retained_input is not None:
         raise RuntimeError("Worker isolation requires Linux")
 

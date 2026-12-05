@@ -120,6 +120,7 @@ jobs:
           python scripts/test_supervision.py "convert-a-tron:qualified-$ARCH" | tee -a evidence/regression.txt
           bash scripts/test_queue_store.sh "convert-a-tron:qualified-$ARCH" disk | tee -a evidence/regression.txt
           bash scripts/test_queue_store.sh "convert-a-tron:qualified-$ARCH" tmpfs | tee -a evidence/regression.txt
+          python scripts/test_queue_https.py "convert-a-tron:qualified-$ARCH" | tee -a evidence/regression.txt
           sh scripts/test_rollback.sh "convert-a-tron:qualified-$ARCH" "$ARCH" | tee -a evidence/regression.txt
           sh scripts/test_resource_budget.sh "convert-a-tron:qualified-$ARCH" | tee evidence/resource.json
           sed 's/^/Resource benchmark: /' evidence/resource.json >> evidence/regression.txt

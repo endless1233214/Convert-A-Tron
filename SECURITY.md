@@ -1,5 +1,7 @@
 # Security policy
 
+For the opt-in queue, dedicate a trusted HTTPS hostname and configure exact trusted proxy addresses. Keep the upstream reachable only by that proxy. Queue and legacy execution run in separate instances. Queue owner cookies scope private uploads and retained results, and deployments still require the private-network or authenticated boundary below. [Queue trust and recovery](docs/004b-3-background-execution.md)
+
 Convert-A-Tron is designed for trusted private networks. Keep direct public exposure disabled. For remote access, use an authenticated TLS reverse proxy or a private overlay network with access controls, request limits, and rate limits.
 
 Report a suspected vulnerability privately using GitHub's security reporting feature when available. Include the affected app commit or image digest, architecture, and a concise account of what happened. Avoid posting private uploads, credentials, or sensitive diagnostics in public issues. [Private vulnerability reporting](https://github.com/endless1233214/Convert-A-Tron/security/advisories/new)

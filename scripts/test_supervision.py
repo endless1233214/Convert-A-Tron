@@ -16,8 +16,8 @@ BASE = ["--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
         "--env=PYTHONDONTWRITEBYTECODE=1", "--env=REQUIRE_WORKER_ISOLATION=1"]
 
 
-def docker(*args, check=True) -> str:
-    result = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=40)
+def docker(*args, check=True, timeout=40) -> str:
+    result = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
     if check and result.returncode != 0:
         raise RuntimeError(f"Docker command failed ({result.returncode}): {result.stdout}{result.stderr}")
     return result.stdout.strip()
@@ -42,9 +42,10 @@ def fixture_volumes(image: str):
 
 
 def run_suite(image: str, *, mount_source: bool = False) -> None:
-    base = [*BASE, "--tmpfs=/bounded:size=64k,nr_inodes=32,mode=0700,uid=568,gid=568",
+    base = [*BASE, "--tmpfs=/tmp:size=64m,mode=1777", "--tmpfs=/bounded:size=64k,nr_inodes=32,mode=0700,uid=568,gid=568",
             "--mount", f"type=bind,src={FIXTURE},dst=/app/app/supervision_fixture.py,readonly",
-            "--mount", f"type=bind,src={ROOT / 'tests' / 'retained_adapters.py'},dst=/app/app/retained_adapters.py,readonly"]
+            "--mount", f"type=bind,src={ROOT / 'tests' / 'retained_adapters.py'},dst=/app/app/retained_adapters.py,readonly",
+            "--mount", f"type=bind,src={ROOT / 'tests' / 'retained_matrix.py'},dst=/app/app/retained_matrix.py,readonly"]
     if mount_source:
         # Local development can reuse dependencies from the verified 004A image.
         # Candidate CI intentionally tests the source already inside the built image.
@@ -55,7 +56,7 @@ def run_suite(image: str, *, mount_source: bool = False) -> None:
         return [*flags, *base, *mounts, image, "python", "-m", "app.supervision_fixture", mode]
 
     def run(mounts, mode):
-        output = docker("run", *cmd(mounts, mode, "--rm"))
+        output = docker("run", *cmd(mounts, mode, "--rm"), timeout=420 if mode == 'matrix' else 40)
         if output and mode != "size":
             print(output, flush=True)
         return output
@@ -68,6 +69,9 @@ def run_suite(image: str, *, mount_source: bool = False) -> None:
     with fixture_volumes(image) as (_, mounts):
         run(mounts, "suite")
         run(mounts, "in-place")
+
+    with fixture_volumes(image) as (_, mounts):
+        run(mounts, 'matrix')
 
     with fixture_volumes(image) as (_, mounts):
         run(mounts, "launcher")
