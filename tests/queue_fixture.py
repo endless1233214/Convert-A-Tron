@@ -373,10 +373,19 @@ def invalid_stores():
     store = QueueStore(DATA)
     store.open(recovery=True)
     store.close()
-    path.unlink()
+    missing = path.with_suffix('.held')
+    path.rename(missing)
+    require_refused()
+    missing.rename(path)
+    approve()
+    store = QueueStore(DATA)
+    store.open(recovery=True)
+    store.close()
+    with sqlite3.connect(database) as db:
+        db.execute("DELETE FROM storage_entries WHERE object_key=?", (row["object_key"],))
     require_refused()
     print("PASS concurrent mount fencing, missing and mismatched identity, incompatible schema, journal pressure, "
-          "approval replay, same-size corruption and missing input")
+          "approval replay, same-size corruption, missing input and missing reservation")
 
 
 def init_failure():

@@ -267,7 +267,7 @@ async def intake(request: Request, owner: str):
                 await anyio.to_thread.run_sync(close_parts, parts)
             finally:
                 if op is not None:
-                    await store.call(store.abort, op)
+                    await store.call(store.abort, op, critical=True)
 
 
 @router.get("/owners/{owner}/operations")
@@ -356,7 +356,15 @@ async def queue_lifespan(app):
                 while True:
                     await anyio.sleep(30)
                     with anyio.CancelScope(shield=True):
-                        await store.call(store.sweep)
+                        try:
+                            await store.call(store.sweep, critical=True)
+                        except sqlite3.Error as exc:
+                            if getattr(exc, 'sqlite_errorcode', None) != sqlite3.SQLITE_FULL:
+                                store.lifetime.request_shutdown()
+                                raise
+                        except Exception:
+                            store.lifetime.request_shutdown()
+                            raise
             tasks.start_soon(sweep)
             try:
                 yield
@@ -366,5 +374,5 @@ async def queue_lifespan(app):
         app.state.queue = None
         with anyio.CancelScope(shield=True):
             if store.db is not None:
-                await store.call(store.close)
+                await store.call(store.close, not store.lifetime.shutdown_requested, critical=True)
             await anyio.to_thread.run_sync(store.thread.shutdown)

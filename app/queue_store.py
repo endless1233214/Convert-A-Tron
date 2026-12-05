@@ -103,15 +103,17 @@ class QueueStore:
         self.stack = ExitStack()
         self.db: sqlite3.Connection | None = None
 
-    async def call(self, function, *args):
-        # Calls are submitted by the ASGI loop. Worker code never opens the database.
-        if self.pending >= 32:
+    async def call(self, function, *args, critical: bool = False):
+        # Calls are submitted by the ASGI loop. Bounded intake finalizers and shutdown can drain.
+        if self.pending >= 32 and not critical:
             raise QueueError(503, "Queue metadata busy")
+        pending = asyncio.get_running_loop().run_in_executor(self.thread, function, *args)
         self.pending += 1
-        try:
-            return await asyncio.get_running_loop().run_in_executor(self.thread, function, *args)
-        finally:
-            self.pending -= 1
+        pending.add_done_callback(self._release_call)
+        return await asyncio.shield(pending)
+
+    def _release_call(self, _future):
+        self.pending -= 1
 
     def open(self, initialize: bool = False, recovery: bool = False) -> None:
         try:
@@ -329,10 +331,11 @@ class QueueStore:
             self.authorize(owner, proof)
             self.db.execute("UPDATE owners SET revoked=1 WHERE id=?", (owner,))
             self.db.execute("DELETE FROM credentials WHERE owner=?", (owner,))
-            self.db.execute("UPDATE jobs SET state='cancelled',name='',expires=? WHERE owner=? AND state='uploaded'",
+            self.db.execute("""UPDATE jobs SET state=CASE state WHEN 'completed' THEN 'expired' ELSE 'cancelled' END,
+                name='',expires=? WHERE owner=? AND state IN ('uploaded','completed')""",
                             (self.now() + TOMBSTONE_TTL, owner))
             self.db.execute("""UPDATE storage_entries SET cleanup=1 WHERE job IN
-                (SELECT id FROM jobs WHERE owner=? AND state='cancelled')""", (owner,))
+                (SELECT id FROM jobs WHERE owner=? AND state IN ('cancelled','expired'))""", (owner,))
         self.cleanup()
 
     def abort(self, op: str) -> None:
@@ -451,13 +454,28 @@ class QueueStore:
             self.db.execute("UPDATE storage_entries SET cleanup=1 WHERE id=? AND kind='workspace'", (finished.generation,))
         self.cleanup()
 
+    def abandon_publication(self, job: str, key: str, finished):
+        with finished.publication(finished.generation), self.transaction():
+            present = self.db.execute("SELECT 1 FROM storage_entries WHERE id=? AND job=? AND kind='publication'",
+                                      (key, job)).fetchone()
+            if present is None:
+                return
+            if self.db.execute("""UPDATE attempts SET ended=? WHERE job=? AND generation=? AND epoch=?
+                AND ended IS NULL""", (self.now(), job, finished.generation, self.lifetime.epoch)).rowcount != 1:
+                raise QueueError(409, "Output attempt is no longer authorized")
+            self.db.execute("UPDATE jobs SET state='failed',name='',expires=? WHERE id=? AND state='running'",
+                            (self.now() + TOMBSTONE_TTL, job))
+            self.db.execute("UPDATE storage_entries SET cleanup=1 WHERE id IN (?,?) OR (job=? AND kind='input')",
+                            (key, finished.generation, job))
+        self.cleanup()
+
     def sweep(self) -> None:
         now = self.now()
         with self.transaction():
             self.db.execute("UPDATE jobs SET state='expired',name='',expires=? WHERE expires<=? AND state IN ('uploaded','completed')",
                             (now + TOMBSTONE_TTL, now))
             self.db.execute("UPDATE storage_entries SET cleanup=1 WHERE job IN (SELECT id FROM jobs WHERE state='expired')")
-            self.db.execute("DELETE FROM jobs WHERE state IN ('cancelled','expired') AND expires<=? "
+            self.db.execute("DELETE FROM jobs WHERE state IN ('failed','cancelled','expired') AND expires<=? "
                             "AND id NOT IN (SELECT job FROM storage_entries WHERE job IS NOT NULL)", (now,))
             self.db.execute("DELETE FROM operations WHERE expires<=? AND status!='receiving' AND id NOT IN "
                             "(SELECT operation FROM storage_entries WHERE operation IS NOT NULL)", (now,))
@@ -477,6 +495,12 @@ class QueueStore:
         for row in self.db.execute("SELECT id FROM operations WHERE status='receiving'").fetchall():
             self.abort(row["id"])
         self.cleanup()
+        if self.db.execute("""SELECT 1 FROM jobs WHERE
+            (state IN ('uploaded','identifying','ready','queued','running','completed','interrupted') AND
+             (SELECT count(*) FROM storage_entries WHERE job=jobs.id AND kind='input')!=1)
+            OR (state='completed' AND
+             (SELECT count(*) FROM storage_entries WHERE job=jobs.id AND kind='result')!=1) LIMIT 1""").fetchone():
+            raise RuntimeError("Missing retained object reservation")
         rows = self.db.execute("SELECT * FROM storage_entries WHERE kind!='quarantine'").fetchall()
         keys = set()
         results = set()

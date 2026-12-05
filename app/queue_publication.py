@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sqlite3
+from contextlib import suppress
 from pathlib import Path
 
 import anyio
@@ -42,5 +44,11 @@ def copy_candidate(finished, kind: str, destination: Path, limit: int) -> tuple[
 async def publish_candidate(store, job: str, key: str, finished, kind: str) -> None:
     destination, limit = await store.call(store.publication_target, job, key)
     with anyio.CancelScope(shield=True):
-        size, digest = await anyio.to_thread.run_sync(copy_candidate, finished, kind, destination, limit)
-        await store.call(store.commit_publication, job, key, finished, size, digest)
+        try:
+            size, digest = await anyio.to_thread.run_sync(copy_candidate, finished, kind, destination, limit)
+            await store.call(store.commit_publication, job, key, finished, size, digest, critical=True)
+        except (OSError, RuntimeError, QueueError, sqlite3.Error):
+            # A lost lifetime or unavailable ledger keeps the liabilities for authorized recovery.
+            with suppress(OSError, RuntimeError, QueueError, sqlite3.Error):
+                await store.call(store.abandon_publication, job, key, finished, critical=True)
+            raise
