@@ -6,7 +6,7 @@ from .. import config
 from .common import run
 
 def office_to_pdf(source: Path, destination: Path) -> None:
-    profile = source.parent / "office-profile"
+    profile = destination.parent / "office-profile"
     user = profile / "user"
     user.mkdir(parents=True)
     (user / "registrymodifications.xcu").write_text(

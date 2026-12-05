@@ -1,0 +1,378 @@
+"""Opt-in owner sessions and durable intake. No worker is scheduled by these routes."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import ipaddress
+import os
+import re
+import sqlite3
+from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
+
+import anyio
+from fastapi import APIRouter, Request
+from python_multipart.exceptions import FormParserError
+from starlette.formparsers import MultiPartException
+from starlette.requests import ClientDisconnect
+from starlette.responses import JSONResponse, Response
+
+from . import config
+from .queue_storage import QueueMounts, assert_regular, private_file, sync_directory
+from .queue_store import PROOF, QueueError, QueueStore, proof_digest, sqlite_error
+from .recovery_fence import _identifier
+from .supervision import require_container_foreground
+from .uploads import BoundedMultipart, DiskPart, UploadLimit, files_for, upload_name
+
+PREFIX = "/api/queue"
+COOKIE_PREFIX = "__Host-catq-"
+KEY = re.compile(r"[A-Za-z0-9_-]{16,64}")
+HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+router = APIRouter(prefix=PREFIX, include_in_schema=False)
+_transport_configured = False
+
+
+def configure_transport() -> None:
+    global _transport_configured
+    _transport_configured = True
+
+
+def result(body: dict, status: int = 200) -> JSONResponse:
+    return JSONResponse(body, status_code=status, headers=HEADERS)
+
+
+def header(request: Request, key: str) -> str:
+    values = request.headers.getlist(key)
+    if len(values) > 1:
+        raise QueueError(400, "Ambiguous request header")
+    return values[0] if values else ""
+
+
+class QueueOrigin:
+    def __init__(self, origin: str, proxies: str = ""):
+        url = urlsplit(origin)
+        if (url.scheme != "https" or not url.hostname or "." not in url.hostname
+                or url.username or url.password or url.path or url.query or url.fragment
+                or not re.fullmatch(r"[a-z0-9][a-z0-9.-]+", url.hostname) or url.port == 0):
+            raise RuntimeError("Use a dedicated HTTPS queue hostname")
+        self.origin = origin
+        self.host = url.netloc
+        self.proxies = tuple(ipaddress.ip_address(peer.strip()) for peer in proxies.split(",") if peer.strip())
+
+    def validate(self, request: Request) -> None:
+        forwarded_host = header(request, "x-forwarded-host")
+        forwarded_proto = header(request, "x-forwarded-proto")
+        forwarded_for = header(request, "x-forwarded-for")
+        if (request.scope.get("query_string") or header(request, "forwarded")
+                or header(request, "x-forwarded-port") or header(request, "authorization")
+                or header(request, "host") != self.host):
+            raise QueueError(400, "Unexpected queue request authority")
+        try:
+            peer = ipaddress.ip_address(request.client.host) if request.client else None
+        except ValueError:
+            peer = None
+        if peer in self.proxies:
+            secure = forwarded_host == self.host and forwarded_proto == "https"
+        else:
+            secure = request.url.scheme == "https" and not forwarded_host and not forwarded_proto and not forwarded_for
+        origin = header(request, "origin")
+        site = header(request, "sec-fetch-site")
+        if (not secure or origin and origin != self.origin
+                or site and site not in {"same-origin", "none"}):
+            raise QueueError(403, "Queue origin is not authorized")
+        if request.method != "GET" and (origin != self.origin or header(request, "x-queue-request") != "1"):
+            raise QueueError(403, "Queue mutation requires a same-origin request")
+
+
+def credentials(request: Request) -> dict[str, bytes]:
+    raw = header(request, "cookie")
+    if len(raw) > 8192:
+        raise QueueError(431, "Queue cookie header exceeds limit")
+    verified = {}
+    for part in raw.split(";"):
+        name, _, proof = part.strip().partition("=")
+        if not name.startswith(COOKIE_PREFIX):
+            continue
+        owner = name[len(COOKIE_PREFIX):]
+        if not _identifier(owner) or not PROOF.fullmatch(proof) or owner in verified:
+            raise QueueError(400, "Ambiguous queue credentials")
+        verified[owner] = proof_digest(owner, proof)
+        if len(verified) > 8:
+            raise QueueError(431, "Too many queue sessions")
+    return verified
+
+
+def proof_for(request: Request, owner: str) -> bytes:
+    proof = credentials(request).get(owner)
+    if proof is None:
+        raise QueueError(404, "Queue record unavailable")
+    return proof
+
+
+def identify_request(request: Request, owner: str) -> tuple[str, str]:
+    key = header(request, "idempotency-key")
+    if not KEY.fullmatch(key):
+        raise QueueError(400, "Supply a bounded Idempotency-Key header")
+    return f"{PREFIX}/owners/{owner}/batches", key
+
+
+class HashingPart(DiskPart):
+    def __init__(self, fd: int):
+        super().__init__(fd)
+        self.digest = hashlib.sha256()
+        self.size = 0
+
+    def write(self, data):
+        size = super().write(data)
+        self.digest.update(memoryview(data)[:size])
+        self.size += size
+        return size
+
+
+class QueueMultipart(BoundedMultipart):
+    def __init__(self, request: Request, parts: list[HashingPart], body_size: int):
+        self.parts = parts
+        self.body_size = body_size
+        super().__init__(request, len(parts))
+        self.max_fields = 0
+
+    async def bounded_stream(self, request):
+        received = 0
+        async for data in super().bounded_stream(request):
+            received += len(data)
+            if received > self.body_size:
+                raise UploadLimit("Upload exceeded its reservation")
+            yield data
+        if received != self.body_size:
+            raise MultiPartException("Upload did not match its Content-Length")
+
+    def on_headers_finished(self):
+        super().on_headers_finished()
+        if self._current_part.file is not None:
+            self._current_part.file.file.close()  # Empty in-memory Starlette spool.
+            self._current_part.file.file = self.parts[self._current_files - 1]
+
+
+def open_parts(store: QueueStore, operation: str, count: int) -> list[HashingPart]:
+    parts = []
+    try:
+        incoming = store.mounts.data / "incoming"
+        folder = incoming / operation
+        folder.mkdir(mode=0o700)
+        sync_directory(incoming)
+        for index in range(count):
+            parts.append(HashingPart(private_file(folder / str(index))))
+        store.fault("intake_opened")
+        return parts
+    except BaseException:
+        close_parts(parts)
+        raise
+
+
+def close_parts(parts: list[HashingPart]) -> None:
+    for part in parts:
+        part.close()
+
+
+def seal_parts(store: QueueStore, operation: str, parts: list[HashingPart], names: list[str]) -> list[tuple]:
+    rows = []
+    for part, name in zip(parts, names, strict=True):
+        part.flush()
+        assert_regular(part.fileno(), part.size)
+        os.fchmod(part.fileno(), 0o400)
+        os.fsync(part.fileno())
+        rows.append((name, part.size, part.digest.hexdigest()))
+        part.close()
+    store.fault("inputs_synced")
+    incoming = store.mounts.data / "incoming"
+    objects = store.mounts.data / "objects"
+    sync_directory(incoming / operation)
+    if (objects / operation).exists():
+        raise RuntimeError("Queue object group already exists")
+    (incoming / operation).rename(objects / operation)
+    store.fault("inputs_renamed")
+    sync_directory(incoming)
+    sync_directory(objects)
+    store.fault("input_directories_synced")
+    return rows
+
+
+@router.post("/sessions")
+async def create_session(request: Request):
+    if len(credentials(request)) >= 4:
+        raise QueueError(429, "Reuse an existing queue session")
+    owner, proof, expires = await request.app.state.queue.call(request.app.state.queue.create_owner)
+    response = result({"owner": owner, "expires": expires}, 201)
+    response.set_cookie(COOKIE_PREFIX + owner, proof, secure=True, httponly=True, samesite="strict", path="/")
+    return response
+
+
+@router.get("/sessions")
+async def sessions(request: Request):
+    store = request.app.state.queue
+    owners = []
+    for owner, digest in credentials(request).items():
+        try:
+            await store.call(store.authorize, owner, digest)
+        except QueueError as exc:
+            if exc.status != 404:
+                raise
+        else:
+            owners.append(owner)
+    return result({"owners": owners})
+
+
+@router.post("/owners/{owner}/batches")
+async def intake(request: Request, owner: str):
+    store = request.app.state.queue
+    proof = proof_for(request, owner)
+    target, key = identify_request(request, owner)
+    sizes = (header(request, "x-file-count"), header(request, "content-length"))
+    if any(not value or not value.isascii() or not value.isdecimal() or len(value) > 12 for value in sizes):
+        raise QueueError(400, "Supply Content-Length and X-File-Count")
+    count, size = map(int, sizes)
+    if not 0 < size <= config.MAX_REQUEST_MB * config.MIB or not 0 < count <= 8:
+        raise QueueError(413, "Queue upload exceeds request limits")
+    if header(request, "content-type").partition(";")[0].strip().lower() != "multipart/form-data":
+        raise QueueError(415, "Use a multipart file upload")
+    op = None
+    parts = []
+    try:
+        with anyio.CancelScope(shield=True):
+            receipt = await store.call(store.reserve, owner, proof, target, key, count, size)
+            if receipt["replayed"]:
+                return result(receipt, 202 if receipt["status"] == "accepted" else 409)
+            op = receipt["id"]
+            parts = await anyio.to_thread.run_sync(open_parts, store, op, count)
+        parser = QueueMultipart(request, parts, size)
+        async with asyncio.timeout(config.UPLOAD_TIMEOUT_SECONDS):
+            form = await parser.parse()
+            if not parser.finished:
+                raise MultiPartException("Incomplete upload")
+            uploads = files_for(form, "files", count, count)
+        names = [".".join(filter(None, upload_name(upload))) for upload in uploads]
+        with anyio.CancelScope(shield=True):
+            rows = await anyio.to_thread.run_sync(seal_parts, store, op, parts, names)
+            batch = await store.call(store.accept, owner, proof, op, rows)
+        return result({"id": op, "status": "accepted", "batch": batch, "replayed": False}, 202)
+    except UploadLimit as exc:
+        raise QueueError(413, exc.message) from None
+    except (FormParserError, MultiPartException, ClientDisconnect):
+        raise QueueError(400, "Invalid or interrupted multipart upload") from None
+    except TimeoutError:
+        raise QueueError(408, "Queue upload timed out") from None
+    finally:
+        with anyio.CancelScope(shield=True):
+            try:
+                await anyio.to_thread.run_sync(close_parts, parts)
+            finally:
+                if op is not None:
+                    await store.call(store.abort, op, critical=True)
+
+
+@router.get("/owners/{owner}/operations")
+async def operation_status(request: Request, owner: str):
+    store = request.app.state.queue
+    proof = proof_for(request, owner)
+    target, key = identify_request(request, owner)
+    if (header(request, "x-operation-method") != "POST" or header(request, "x-operation-kind") != "intake"
+            or header(request, "x-operation-target") != target):
+        raise QueueError(404, "Queue record unavailable")
+    return result(await store.call(store.operation, owner, proof, target, key))
+
+
+@router.get("/owners/{owner}/batches/{batch}")
+async def batch_status(request: Request, owner: str, batch: str):
+    store = request.app.state.queue
+    return result(await store.call(store.batch, owner, proof_for(request, owner), batch))
+
+
+@router.post("/owners/{owner}/jobs/{job}/cancel", status_code=204)
+async def cancel(request: Request, owner: str, job: str):
+    store = request.app.state.queue
+    await store.call(store.cancel, owner, proof_for(request, owner), job)
+    return Response(status_code=204, headers=HEADERS)
+
+
+@router.delete("/owners/{owner}", status_code=204)
+async def revoke(request: Request, owner: str):
+    store = request.app.state.queue
+    await store.call(store.revoke, owner, proof_for(request, owner))
+    response = Response(status_code=204, headers=HEADERS)
+    response.delete_cookie(COOKIE_PREFIX + owner, secure=True, httponly=True, samesite="strict", path="/")
+    return response
+
+
+class QueueBoundary:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope)
+        state = request.app.state
+        queue = getattr(state, "queue", None)
+        path = scope["path"].removeprefix(scope.get("root_path", ""))
+        if path != PREFIX and not path.startswith(PREFIX + "/"):
+            if queue is not None:
+                from .jobs import STAGED_PATHS, UPLOAD_PATHS
+                if path in UPLOAD_PATHS or (scope["method"], path) in STAGED_PATHS:
+                    await result({"detail": "Use a separate LAN converter for legacy execution"}, 503)(scope, receive, send)
+                    return
+            await self.app(scope, receive, send)
+            return
+        try:
+            if queue is None:
+                raise QueueError(404, "Queue record unavailable")
+            state.queue_origin.validate(request)
+            await self.app(scope, receive, send)
+        except QueueError as exc:
+            await result({"detail": str(exc)}, exc.status)(scope, receive, send)
+        except sqlite3.Error as exc:
+            error = sqlite_error(exc)
+            await result({"detail": str(error)}, error.status)(scope, receive, send)
+
+
+@asynccontextmanager
+async def queue_lifespan(app):
+    mode = os.getenv("QUEUE_MODE", "off")
+    app.state.queue = None
+    if mode == "off":
+        yield
+        return
+    require_container_foreground()
+    if not _transport_configured:
+        raise RuntimeError("Queue mode requires its dedicated transport entry point")
+    origin = QueueOrigin(os.environ["QUEUE_ORIGIN"], os.getenv("QUEUE_TRUSTED_PROXIES", ""))
+    store = QueueStore(QueueMounts.configured(mode))
+    try:
+        await store.call(store.open, os.getenv("QUEUE_INITIALIZE") == "1", os.getenv("QUEUE_RECOVER") == "1")
+        app.state.queue_origin = origin
+        app.state.queue = store
+        async with anyio.create_task_group() as tasks:
+            async def sweep():
+                while True:
+                    await anyio.sleep(30)
+                    with anyio.CancelScope(shield=True):
+                        try:
+                            await store.call(store.sweep, critical=True)
+                        except sqlite3.Error as exc:
+                            if getattr(exc, 'sqlite_errorcode', None) != sqlite3.SQLITE_FULL:
+                                store.lifetime.request_shutdown()
+                                raise
+                        except Exception:
+                            store.lifetime.request_shutdown()
+                            raise
+            tasks.start_soon(sweep)
+            try:
+                yield
+            finally:
+                tasks.cancel_scope.cancel()
+    finally:
+        app.state.queue = None
+        with anyio.CancelScope(shield=True):
+            if store.db is not None:
+                await store.call(store.close, not store.lifetime.shutdown_requested, critical=True)
+            await anyio.to_thread.run_sync(store.thread.shutdown)

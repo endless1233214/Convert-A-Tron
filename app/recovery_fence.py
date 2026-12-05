@@ -6,6 +6,7 @@ import json
 import os
 import re
 import stat
+import signal
 import uuid
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -50,14 +51,17 @@ def _save(root: int, state: dict) -> None:
 class Lifetime:
     """A mount lock plus dirty-epoch gate. Only the offline operator attests teardown."""
 
-    def __init__(self, root: int, state: dict):
+    def __init__(self, root: int, state: dict, shutdown=None):
         self._root = root
         self._state = state
         self._active = True
+        self._shutdown = shutdown or (lambda: os.kill(os.getpid(), signal.SIGTERM))
+        self.shutdown_requested = False
 
     @classmethod
     @contextmanager
-    def open(cls, control: Path, *, recovery: bool = False):
+    def open(cls, control: Path, *, recovery: bool = False, identity: str | None = None,
+             initialize: bool = False, shutdown=None):
         # 'recover.json' is created through a trusted offline operation, never from HTTP.
         root = os.open(control, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW)
         lock = None
@@ -73,11 +77,19 @@ class Lifetime:
             try:
                 state = _record(root, "lifetime.json")
             except FileNotFoundError:
-                state = {"store": uuid.uuid4().hex, "dirty": None, "used": None}
+                if identity is not None and not initialize:
+                    raise RuntimeError("Missing durable execution lifetime") from None
+                state = {"store": identity or uuid.uuid4().hex, "dirty": None, "used": None}
+            else:
+                if initialize:
+                    raise RuntimeError("Execution lifetime already initialized")
 
             if (set(state) != {"store", "dirty", "used"} or not _identifier(state["store"])
                     or any(value is not None and not _identifier(value) for value in (state["dirty"], state["used"]))):
                 raise RuntimeError("Invalid execution lifetime state")
+
+            if identity is not None and state["store"] != identity:
+                raise RuntimeError("Execution lifetime belongs to another store")
 
             if state["dirty"] is not None:
                 if not recovery:
@@ -98,7 +110,7 @@ class Lifetime:
             if recovery:
                 os.unlink("recover.json", dir_fd=root)
                 os.fsync(root)
-            lifetime = cls(root, state)
+            lifetime = cls(root, state, shutdown)
             try:
                 yield lifetime
             finally:
@@ -108,15 +120,25 @@ class Lifetime:
                 os.close(lock)
             os.close(root)
 
+    @property
+    def epoch(self) -> str:
+        return self._state["dirty"]
+
+    def request_shutdown(self) -> None:
+        if not self.shutdown_requested:
+            self.shutdown_requested = True
+            self._shutdown()
+
     def require_active(self) -> None:
-        if not self._active:
+        if not self._active or self.shutdown_requested:
             raise RuntimeError("Execution lifetime is closed or clean")
 
     def finish(self) -> None:
         """Call only after every registered attempt and service writer is positively fenced."""
-        from .supervision import require_quiescence
+        from .supervision import _state_lock, require_quiescence
 
-        self.require_active()
-        require_quiescence()
-        self._active = False
-        _save(self._root, {**self._state, "dirty": None})
+        with _state_lock:
+            self.require_active()
+            require_quiescence()
+            self._active = False
+            _save(self._root, {**self._state, "dirty": None})

@@ -11,7 +11,10 @@ import stat
 import subprocess
 import sys
 import time
+import threading
+import uuid
 from contextlib import contextmanager, suppress
+from functools import wraps
 from dataclasses import dataclass, field
 from enum import IntEnum
 from pathlib import Path
@@ -32,6 +35,15 @@ GRACE_SECONDS = 0.2
 REAP_SECONDS = 2.0
 _active_launchers: set[int] = set()
 _supervision_lost = False
+_state_lock = threading.RLock()
+
+
+def serialized(function):
+    @wraps(function)
+    def guarded(*args, **kwargs):
+        with _state_lock:
+            return function(*args, **kwargs)
+    return guarded
 
 
 class Outcome(IntEnum):
@@ -42,6 +54,7 @@ class Outcome(IntEnum):
     UNCERTAIN = 70
 
 
+@serialized
 def require_quiescence() -> None:
     if _supervision_lost or _active_launchers:
         raise RuntimeError("Execution lifetime cannot be marked clean")
@@ -61,10 +74,11 @@ def require_container_foreground() -> None:
 class Attempt:
     path: Path
     retained_input: Path
+    generation: str = field(default_factory=lambda: uuid.uuid4().hex)
     _started: bool = field(default=False, init=False)
 
     @classmethod
-    def create(cls, path: Path, retained_input: Path) -> Attempt:
+    def create(cls, path: Path, retained_input: Path, *, generation: str | None = None) -> Attempt:
         parent = path.parent.resolve(strict=True)
         source = retained_input.parent.resolve(strict=True) / retained_input.name
         info = source.lstat()
@@ -73,11 +87,15 @@ class Attempt:
         workspace = parent / path.name
         if source.is_relative_to(workspace) or workspace == parent:
             raise ValueError("Workspace must be separate from retained input")
+        if generation is not None and (workspace.name != generation or len(generation) != 32
+                                       or any(c not in '0123456789abcdef' for c in generation)):
+            raise ValueError("Invalid attempt generation")
         workspace.mkdir(mode=0o700)  # An existing attempt is never reused.
-        return cls(workspace, source)
+        return cls(workspace, source) if generation is None else cls(workspace, source, generation)
 
+    @serialized
     def start(self, lifetime: Lifetime, entry: str, timeout: float,
-              *, workspace_limit: tuple[int, int] | None = None) -> RunningAttempt:
+              *, workspace_limit: tuple[int, int] | None = None, arguments: tuple[str, ...] = ()) -> RunningAttempt:
         """Start trusted application code under an open, dirty execution lifetime."""
         require_container_foreground()
         lifetime.require_active()
@@ -98,32 +116,41 @@ class Attempt:
         limits = workspace_limit or (0, 0)
         process = subprocess.Popen(
             [sys.executable, "-m", "app.supervision", str(os.getpid()), str(self.path), str(self.retained_input),
-             entry, str(timeout), str(limits[0]), str(limits[1])],
+             entry, str(timeout), str(limits[0]), str(limits[1]), *arguments],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
         )
         self._started = True
+        os.set_blocking(process.stdin.fileno(), False)
         _active_launchers.add(process.pid)
-        return RunningAttempt(self, process, time.monotonic() + timeout + START_SECONDS + GRACE_SECONDS + REAP_SECONDS + 1)
+        deadline = time.monotonic() + timeout + START_SECONDS + GRACE_SECONDS + REAP_SECONDS + 1
+        return RunningAttempt(self, lifetime, lifetime.epoch, self.generation, process, deadline)
 
 
 @dataclass
 class RunningAttempt:
     attempt: Attempt
+    lifetime: Lifetime
+    epoch: str
+    generation: str
     launcher: subprocess.Popen
     deadline: float
     cancel_requested: bool = False
     _finished: FinishedAttempt | None = field(default=None, init=False)
+    _wait_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
 
+    @serialized
     def cancel(self) -> None:
-        with suppress(BrokenPipeError, ValueError):
-            self.cancel_requested = True
-            self.launcher.stdin.write(b"C")
-            self.launcher.stdin.flush()
+        if self.cancel_requested or self._finished is not None:
+            return
+        self.cancel_requested = True
+        with suppress(OSError, ValueError):
+            os.write(self.launcher.stdin.fileno(), b"C")
 
     def wait(self) -> FinishedAttempt:
-        global _supervision_lost
-        if self._finished is not None:
-            return self._finished
+        with self._wait_lock:
+            return self._finished if self._finished is not None else self._wait()
+
+    def _wait(self) -> FinishedAttempt:
         try:
             outcome = Outcome(self.launcher.wait(timeout=max(0, self.deadline - time.monotonic())))
             # Require the launcher's own terminal acknowledgement. The worker closes
@@ -134,17 +161,22 @@ class RunningAttempt:
                 outcome = Outcome.UNCERTAIN
         except (OSError, ValueError, subprocess.TimeoutExpired):
             outcome = Outcome.UNCERTAIN
-        finally:
-            with suppress(BrokenPipeError):
-                self.launcher.stdin.close()
-            self.launcher.stdout.close()
+        return self._accept(outcome)
+
+    @serialized
+    def _accept(self, outcome: Outcome) -> FinishedAttempt:
+        global _supervision_lost
+        self.launcher.stdin.close()
+        self.launcher.stdout.close()
         _active_launchers.discard(self.launcher.pid)
         # UNCERTAIN is fatal to the calling foreground service. No cleanup or reuse is safe.
         if outcome is Outcome.UNCERTAIN:
             _supervision_lost = True
         if self.cancel_requested and outcome is Outcome.SUCCESS:
             outcome = Outcome.CANCELLED
-        self._finished = FinishedAttempt(self.attempt, outcome)
+        self._finished = FinishedAttempt(self.attempt, outcome, self.lifetime, self.epoch, self.generation)
+        if outcome is Outcome.UNCERTAIN:
+            self.lifetime.request_shutdown()
         return self._finished
 
 
@@ -152,12 +184,25 @@ class RunningAttempt:
 class FinishedAttempt:
     attempt: Attempt
     outcome: Outcome
+    lifetime: Lifetime
+    epoch: str
+    generation: str
+
+    @contextmanager
+    def publication(self, generation: str):
+        # Use at the final short visibility transaction, after hashing and copying.
+        with _state_lock:
+            self.lifetime.require_active()
+            if (_supervision_lost or self.outcome is not Outcome.SUCCESS or self.epoch != self.lifetime.epoch
+                    or self.generation != generation):
+                raise RuntimeError("Execution lifetime does not authorize result publication")
+            yield
 
     @contextmanager
     def verified_result(self, kind: str, *, expected_size: int | None = None, expected_digest: str | None = None):
         """Yield the same pinned descriptor that was validated and hashed."""
-        if self.outcome is not Outcome.SUCCESS:
-            raise RuntimeError("Attempt cannot publish a result")
+        with self.publication(self.generation):
+            pass
         directory = os.open(self.attempt.path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
             # checked_fd only needs a directory descriptor.
@@ -178,6 +223,8 @@ class FinishedAttempt:
                 if (expected_size is not None and size != expected_size
                         or expected_digest is not None and digest != expected_digest):
                     raise ValueError("Output fingerprint changed")
+                with self.publication(self.generation):
+                    pass
                 yield fd, size, digest
             finally:
                 os.close(fd)
@@ -204,7 +251,7 @@ def _check_workspace(path: Path, limit: int, inode_limit: int) -> None:
             raise RuntimeError("Workspace has no verified mount limit")
 
 
-def _work(parent: int, ready: int, attempt: Attempt, entry: str) -> None:
+def _work(parent: int, ready: int, attempt: Attempt, entry: str, args: tuple[str, ...]) -> None:
     try:
         os.setsid()
         protect_worker_lifetime(parent)
@@ -218,7 +265,7 @@ def _work(parent: int, ready: int, attempt: Attempt, entry: str) -> None:
         configure_worker(attempt.path, retained_input=attempt.retained_input)
         module, function = entry.rsplit(":", 1)
         operation = getattr(importlib.import_module(module), function)
-        result = operation(attempt.path, attempt.retained_input)
+        result = operation(attempt.path, attempt.retained_input, *args)
         os._exit(0 if result == 0 else 65)
     except BaseException:
         os._exit(65)
@@ -249,7 +296,8 @@ def _reap() -> Outcome | None:
     return Outcome.UNCERTAIN
 
 
-def _launch(parent: int, attempt: Attempt, entry: str, timeout: float, limit: int, inode_limit: int) -> Outcome:
+def _launch(parent: int, attempt: Attempt, entry: str, timeout: float, limit: int, inode_limit: int,
+            args: tuple[str, ...]) -> Outcome:
     if os.getppid() != parent:
         return Outcome.UNCERTAIN
     prctl(4, 0)
@@ -263,7 +311,7 @@ def _launch(parent: int, attempt: Attempt, entry: str, timeout: float, limit: in
     leader = os.fork()
     if leader == 0:
         os.close(reader)
-        _work(supervisor, writer, attempt, entry)
+        _work(supervisor, writer, attempt, entry, args)
         os._exit(65)
     os.close(writer)
     try:
@@ -299,9 +347,9 @@ def _launch(parent: int, attempt: Attempt, entry: str, timeout: float, limit: in
 
 if __name__ == "__main__":
     try:
-        parent, workspace, source, entry, timeout, limit, inode_limit = sys.argv[1:]
+        parent, workspace, source, entry, timeout, limit, inode_limit, *args = sys.argv[1:]
         outcome = _launch(int(parent), Attempt(Path(workspace), Path(source)), entry,
-                          float(timeout), int(limit), int(inode_limit))
+                          float(timeout), int(limit), int(inode_limit), tuple(args))
     except (OSError, RuntimeError, ValueError):
         outcome = Outcome.UNCERTAIN
     os.write(1, bytes([outcome]))
