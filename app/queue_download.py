@@ -14,7 +14,7 @@ from starlette.responses import Response, StreamingResponse
 
 from .queue_storage import assert_regular
 from .queue_store import QueueError
-from .worker_result import CHUNK_BYTES, matches_output
+from .worker_result import CHUNK_BYTES, download_mime, matches_output
 
 IDLE_SECONDS = 15
 logger = logging.getLogger(__name__)

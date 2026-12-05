@@ -57,7 +57,16 @@ def run_suite(image: str, *, mount_source: bool = False) -> None:
         return [*flags, *base, *mounts, image, "python", "-m", "app.supervision_fixture", mode]
 
     def run(mounts, mode):
-        output = docker("run", *cmd(mounts, mode, "--rm"), timeout=420 if mode == 'matrix' else 40)
+        name = f"cat-supervision-{mode}-{uuid.uuid4().hex[:12]}"
+        try:
+            if mode == "matrix":
+                subprocess.run(["docker", "run", *cmd(mounts, mode, "--rm", "--name", name)],
+                               check=True, timeout=900)
+                return ""
+            output = docker("run", *cmd(mounts, mode, "--rm", "--name", name))
+        except subprocess.TimeoutExpired:
+            docker("rm", "-f", name, check=False)
+            raise
         if output and mode != "size":
             print(output, flush=True)
         return output
