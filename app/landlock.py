@@ -42,7 +42,11 @@ def prctl(option: int, argument: int) -> None:
         raise OSError(ctypes.get_errno(), "Could not configure process security")
 
 
-def restrict_filesystem(job: Path, *, retained_input: Path | None = None) -> int:
+def file_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def restrict_filesystem(job: Path, *, retained_input: Path | None = None, retained_identity=None) -> int:
     """Require ABI 3 (truncate) and add optional device/IPC protections."""
     libseccomp = ctypes.CDLL("libseccomp.so.2")
     libseccomp.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
@@ -82,7 +86,8 @@ def restrict_filesystem(job: Path, *, retained_input: Path | None = None) -> int
             raise
         try:
             info = os.fstat(parent)
-            if canonical and (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1):
+            if canonical and (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+                              or retained_identity is not None and file_identity(info) != retained_identity):
                 raise RuntimeError("Invalid retained input identity")
             if not stat.S_ISDIR(info.st_mode):
                 access &= EXECUTE | READ_FILE | WRITE_FILE | TRUNCATE | IOCTL_DEV

@@ -66,7 +66,7 @@ class QueueRunner:
         source = self.store.mounts.data / 'objects' / claim['object_key']
         route = claim['selected']
         try:
-            await anyio.to_thread.run_sync(verify_input, source, claim['bytes'], claim['digest'])
+            input_identity = await anyio.to_thread.run_sync(verify_input, source, claim['bytes'], claim['digest'])
         except (OSError, RuntimeError):
             await self.settle(claim, failure='retained_input_integrity')
             return
@@ -84,7 +84,7 @@ class QueueRunner:
         self.store.fault('attempt_before_launch')
         running = await anyio.to_thread.run_sync(lambda: attempt.start(
             self.store.lifetime, 'app.retained_worker:run', claim['timeout'], arguments=arguments,
-            output_limit_mb=self.store.result_limit // MIB))
+            output_limit_mb=self.store.result_limit // MIB, input_identity=input_identity))
         self.store.fault('attempt_launched')
         waiter = asyncio.create_task(asyncio.to_thread(running.wait))
         try:
