@@ -162,7 +162,7 @@ jobs:
             -c 'import json; from importlib.metadata import distributions; print(json.dumps(sorted([{"name": d.metadata["Name"], "version": d.version} for d in distributions()], key=lambda d: d["name"].lower())))' \
             > evidence/installed-python.json
           python -m pytest -q | tee evidence/regression.txt
-          sha256sum evidence/office-inventory.json | tee -a evidence/regression.txt
+          sha256sum evidence/office-inventory.json evidence/media-inventory.json | tee -a evidence/regression.txt
           docker compose -f docker-compose.yml config --quiet
           docker compose -f compose.dockge.yml config --quiet
           IMAGE_LEGACY_JUNIT="$RUNNER_TEMP/legacy-routes.xml" sh scripts/test_candidate.sh "convert-a-tron:qualified-$ARCH" | tee -a evidence/regression.txt

@@ -18,12 +18,12 @@ def image_file(name, fmt, color):
     return {'name': name, 'mimeType': 'application/octet-stream', 'buffer': data.getvalue()}
 
 
-def audio_file():
+def audio_file(name='tone.wav'):
     data = io.BytesIO()
     with wave.open(data, 'wb') as wav:
         wav.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
         wav.writeframes(bytes(16000))
-    return {'name': 'tone.wav', 'mimeType': 'audio/wav', 'buffer': data.getvalue()}
+    return {'name': name, 'mimeType': 'audio/wav', 'buffer': data.getvalue()}
 
 
 def long_video(image):
@@ -235,6 +235,22 @@ def exercise_browser(image, origin, restart, proxy, engine):
         page.get_by_role('button', name='Cancel file progress.mkv').click()
         state('progress.mkv', 'Cancelled')
         expect(row('progress.mkv').get_by_role('link')).to_have_count(0)
+
+        upload([audio_file('opus-source.wav')])
+        state('opus-source.wav', 'Choose an output')
+        opus = row('opus-source.wav')
+        opus.get_by_label('Output for opus-source.wav').select_option('wav.to.ogg')
+        opus.get_by_label('Audio codec', exact=True).select_option('opus')
+        opus.get_by_label('Audio bitrate (kbps)').select_option('64')
+        opus.get_by_label('Audio channels').select_option('2')
+        page.get_by_role('button', name='Convert selected files').click()
+        state('opus-source.wav', 'Ready to download')
+        page.reload()
+        state('opus-source.wav', 'Ready to download')
+        expect(opus).to_contain_text('Audio codec Opus')
+        expect(opus).to_contain_text('Audio bitrate (kbps) 64')
+        expect(opus).to_contain_text('Audio channels 2')
+        download('opus-source.wav', b'OggS')
 
         # Four stale HTTP-only cookies previously blocked enrollment indefinitely.
         anonymous.add_cookies([

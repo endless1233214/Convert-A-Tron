@@ -2,7 +2,7 @@
 
 005C starts from exact [draft PR #14](https://github.com/endless1233214/Convert-A-Tron/pull/14) head 8c4a8b49ab9477b709e4fb7f7828ac370baac953. All seven ZIPs from [run 47677495071](https://github.com/endless1233214/Convert-A-Tron/actions/runs/47677495071) matched their GitHub sizes and hashes on the owner NAS in Convert-A-Tron-artifacts/m005b-47677495071. An offline rebuild from both candidates and independent reports matched sha256:bf0060f360488e3c301b2c9c5ea31ed044e58183805014600be6019e92a10576.
 
-The candidate brings the registry to 46 recognized inputs and 529 direct routes, up from 38 and 355. It adds typed media settings, track selection and output-profile checks. The stacked draft records the exact source, native evidence and immutable candidate digests as they become available. [Capability matrix](CAPABILITIES.md) · [Media fidelity, inventory and release blockers](005c-media-conversion.md)
+The candidate brings the registry to 46 recognized inputs and 529 direct routes, up from 38 and 355. It adds typed media settings, track selection and output-profile checks. [Stacked draft PR #15](https://github.com/endless1233214/Convert-A-Tron/pull/15) records the exact source, native evidence and immutable candidate digests as they become available. [Capability matrix](CAPABILITIES.md) · [Media fidelity, inventory and release blockers](005c-media-conversion.md)
 
 Independent ChatGPT and owner review precede release action. 005D covers archives and structured data.
 

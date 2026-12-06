@@ -402,14 +402,17 @@ async def media_batch_suite():
         with wave.open(source, "wb") as audio:
             audio.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
             audio.writeframes(bytes(8192))
-        upload = multipart(source.getvalue(), "audio.unspecified")
-        intake = mutation | {"content-type": "multipart/form-data; boundary=sample",
-                             "content-length": str(len(upload)), "x-file-count": "1", "idempotency-key": key()}
-        accepted, _, receipt = await request("POST", scope(owner), intake, upload)
-        assert accepted == 202, receipt
-        batch = f"{scope(owner)}/{receipt['batch']}"
-        job = (await request("GET", batch, auth))[2]["jobs"][0]["id"]
-        path = f"{PREFIX}/owners/{owner}/jobs/{job}"
+        async def upload_job(raw, name):
+            upload = multipart(raw, name)
+            intake = mutation | {"content-type": "multipart/form-data; boundary=sample",
+                                 "content-length": str(len(upload)), "x-file-count": "1", "idempotency-key": key()}
+            accepted, _, receipt = await request("POST", scope(owner), intake, upload)
+            assert accepted == 202, receipt
+            batch = f"{scope(owner)}/{receipt['batch']}"
+            job = (await request("GET", batch, auth))[2]["jobs"][0]["id"]
+            return batch, job, f"{PREFIX}/owners/{owner}/jobs/{job}"
+
+        batch, job, path = await upload_job(source.getvalue(), "audio.unspecified")
 
         async def execute(claim):
             runner.stopping = False
@@ -426,7 +429,7 @@ async def media_batch_suite():
         assert edge["media_settings"]["audio_codec"]["choices"] == ["vorbis", "opus"]
         settings = {"audio_codec": "opus", "audio_kbps": 64, "channels": 2}
         selection = {job: {"edge": edge["id"], "options": settings}}
-        for choices, expected in ((selection, 202), ({job: {"edge": edge["id"]}}, 409)):
+        for choices, expected in ((selection, 202), ({job: {"edge": edge["id"], "options": {"audio_codec": "vorbis"}}}, 409)):
             status, _, receipt = await request("POST", batch + "/schedule",
                 mutation | {"idempotency-key": key(), "content-type": "application/json"},
                 json.dumps(choices).encode())
@@ -446,10 +449,26 @@ async def media_batch_suite():
         complete = await wait_state(path, auth, "completed")
         assert complete["accepted_options"] == settings
         status, headers, output = await request("GET", path + "/result", auth, raw=True)
-        assert status == 200 and headers[b"content-type"] == b"audio/ogg"
+        assert status == 200 and headers[b"content-type"] == b"application/octet-stream"
         assert output.startswith(b"OggS") and b"OpusHead" in output[:256]
         assert (await request("DELETE", path + "/result", mutation | {"idempotency-key": key()}))[0] == 204
-        print("PASS durable media settings, immutable scheduling, authorized retry and Opus output")
+        with_video = subprocess.check_output([
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=64x48:r=25:d=1",
+            "-c:v", "libx264", "-threads", "1", "-f", "matroska", "pipe:1",
+        ], timeout=10)
+        batch, job, path = await upload_job(with_video, "video.unspecified")
+        await execute(await store.call(store.claim))
+        await wait_state(path, auth, "ready")
+        status, _, response = await request("POST", batch + "/schedule",
+            mutation | {"idempotency-key": key(), "content-type": "application/json"},
+            json.dumps({job: "mkv.to.ts"}).encode())
+        assert status == 202, response
+        await execute(await store.call(store.claim))
+        await wait_state(path, auth, "completed")
+        status, _, output = await request("GET", path + "/result", auth, raw=True)
+        assert status == 200 and output[:1] == output[188:189] == output[376:377] == b"\x47"
+        assert (await request("DELETE", path + "/result", mutation | {"idempotency-key": key()}))[0] == 204
+        print("PASS durable media settings, immutable scheduling, authorized retry, Opus and TS results")
 
 
 async def background_suite():

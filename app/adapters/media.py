@@ -150,8 +150,8 @@ def video_plan(source: dict, codec: str, output: str, options: dict) -> tuple[li
     expected = {"codec_name": codec, "width": width, "height": height, "pix_fmt": "yuv420p"}
     arguments = ["-c:v", VIDEO_ENCODERS[codec], "-pix_fmt", "yuv420p", "-color_range", "tv", "-threads:v", "2"]
     fps = options.get("fps")
-    if fps is None and output in {"avi", "mpeg", "asf"}:
-        fps = 25 if output != "avi" else None
+    if fps is None and output in {"mpeg", "asf"}:
+        fps = 25
     if fps:
         filters.append(f"fps={fps}")
         expected["avg_frame_rate"] = f"{fps}/1"
@@ -178,7 +178,8 @@ def verify_output(path: Path, output: str, audio: dict | None, video: dict | Non
         raise ValueError("Missing output container signature")
     kind, demuxers = match
     probe = media_probe(path, demuxers)
-    if probe_media(path, kind, demuxers, probe=probe)["format"] != output:
+    identified = probe_media(path, kind, demuxers, probe=probe)
+    if identified["status"] != "identified" or identified["format"] != output:
         raise ValueError("Output container did not match the selected format")
     if len(probe["streams"]) != sum(stream is not None for stream in (audio, video)):
         raise ValueError("Output contains an unexpected number of streams")

@@ -58,7 +58,9 @@ def check_media_settings(run, save, convert, folder):
     # Nonzero low-order bits expose accidental reduction to 16-bit PCM.
     for depth in (24, 32):
         width = depth // 8
-        samples = b"".join(((i * 10000019) % (1 << depth) - (1 << (depth - 1))).to_bytes(width, "little", signed=True) for i in range(4800))
+        scale = 1 << depth
+        samples = b"".join(((i * 10000019) % scale - scale // 2).to_bytes(width, "little", signed=True)
+                           for i in range(4800))
         fmt = struct.pack("<HHIIHH", 1, 2, 48000, 96000 * width, 2 * width, depth)
         raw = b"WAVEfmt " + struct.pack("<I", len(fmt)) + fmt + b"data" + struct.pack("<I", len(samples)) + samples
         save("precision.wav", b"RIFF" + struct.pack("<I", len(raw)) + raw)
@@ -80,6 +82,16 @@ def check_media_settings(run, save, convert, folder):
             path, (stream,) = checked("precision.aiff", "wav", {})
             assert stream["codec_name"] == "pcm_s32le"
             assert run("ffmpeg", "-v", "error", "-i", path, "-f", "s32le", "-") == samples
+
+    for depth in (32, 64):
+        codec = f"pcm_f{depth}le"
+        run("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=997:sample_rate=48000:duration=0.2",
+            "-af", "volume=0.123456789:precision=double", "-c:a", codec, f"{folder}/float.wav")
+        path, (floating,) = checked("float.wav", "aiff", {})
+        assert floating["codec_name"] == f"pcm_f{depth}be"
+        args = ("-c:a", codec, "-f", f"f{depth}le", "-")
+        assert run("ffmpeg", "-v", "error", "-i", path, *args) == run(
+            "ffmpeg", "-v", "error", "-i", f"{folder}/float.wav", *args)
 
     _, (opus,) = checked("sample.ogg", "ogg", {"audio_codec": "opus", "audio_kbps": 64, "channels": 2})
     assert (opus["codec_name"], opus["channels"], opus["sample_rate"]) == ("opus", 2, "48000"), opus
@@ -118,7 +130,7 @@ def check_media_settings(run, save, convert, folder):
 
     # Alter presentation timestamps to exercise variable-frame-rate retiming.
     run("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=12",
-        "-vf", "select=not(mod(n\\,3))+not(mod(n\\,5))", "-fps_mode", "vfr",
+        "-vf", r"select=not(mod(n\\,3))+not(mod(n\\,5))", "-fps_mode", "vfr",
         "-c:v", "libx264", "-threads", "1", "-an", f"{folder}/variable.mp4")
     path, (stream,) = checked("variable.mp4", "mkv", {"video_codec": "av1", "video_kbps": 300})
     assert (stream["codec_name"], stream["width"], stream["height"]) == ("av1", 320, 180)

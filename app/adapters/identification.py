@@ -285,8 +285,10 @@ def media_signature(head: bytes) -> tuple[str, str] | None:
         if brands & {b"avif", b"avis", b"mif1", b"msf1"}:
             return None
         brand = head[8:12]
-        if brand.startswith((b"3gp", b"3g2")):
+        if brand.startswith(b"3gp"):
             return "3gp", "mov"
+        if brand.startswith(b"3g2"):
+            return None
         return ("mov" if brand == b"qt  " else "m4a" if brand[:3] == b"M4A" else "mp4"), "mov"
     return None
 

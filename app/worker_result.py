@@ -14,7 +14,6 @@ from fastapi.responses import StreamingResponse
 from . import config
 from .jobs import Job
 from .adapters.identification import SIGNATURE_BYTES, media_signature
-from .media_formats import MEDIA
 from .image_formats import advanced_signature, heic_output_signature, tga_header
 from .image_options import MAX_IMAGE_FRAMES
 from .office_formats import OFFICE_FORMATS, office_signature
@@ -118,7 +117,7 @@ def matches_output(head: bytes, kind: str) -> bool:
 
 
 def download_mime(kind: str) -> str:
-    return mime_types(kind)[0] if kind == "heic" or kind in OFFICE_FORMATS or kind in MEDIA else "application/octet-stream"
+    return mime_types(kind)[0] if kind == "heic" or kind in OFFICE_FORMATS else "application/octet-stream"
 
 
 class Download(StreamingResponse):

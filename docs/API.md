@@ -16,9 +16,11 @@ Multipart limits return 413; admission pressure returns 429; unsupported or malf
 
 Storage counters are not persistent job state. A service restart invalidates staged tokens. Reverse proxies must not log request bodies, authorization/cookie headers, or buffer unbounded responses; configure upload/stream timeouts and private access.
 
-## Image options
+## Per-file options
 
-For direct or staged header clients, send one JSON object in the optional X-Conversion-Options header, at most 256 bytes. A native URL-encoded staged form can use the optional options body field. Use the edge's advertised option keys and the identified file's frames count.
+### Images
+
+For direct or staged header clients, send one JSON object in the optional X-Conversion-Options header, at most 256 bytes. A native URL-encoded staged form can use the optional options body field. Use the edge's advertised option keys and characteristics.
 
 | Option | Accepted value |
 |---|---|
@@ -28,5 +30,11 @@ For direct or staged header clients, send one JSON object in the optional X-Conv
 | background | Quoted #RRGGBB color for JPEG, PCX or Netpbm. Default is white. |
 | frame | Zero-based frame or page index within the identified frame count. Default is 0. |
 | preserve_sequence | Boolean for advertised animation and multipage routes. True requires multiple frames or pages and cannot be combined with frame. |
+
+### Media
+
+The identified edge's media_settings object lists available keys with typed choices or inclusive integer limits. For an alternate audio codec, use its settings entry in media_audio_settings. For example, WAV to Ogg can use audio_codec set to opus, audio_kbps set to 64 and channels set to 2. Tracks are zero-based among applicable streams of each type. Omitting a track selects the first applicable one. See the [media profiles](005c-media-conversion.md).
+
+### Durable scheduling
 
 For an individual queue schedule, send the same header with X-Conversion-Edge. A batch schedule accepts either the original edge ID string or an object with edge and options keys per job. Options are immutable once accepted and part of idempotency comparison. A retry reuses the saved options. Batch job status includes the exact `accepted_options` object. The browser exposes options per file and displays the accepted settings after scheduling and reload.

@@ -23,8 +23,12 @@ inventory = {
 encoders = {*AUDIO_ENCODERS.values(), *VIDEO_ENCODERS.values(),
             *(f"pcm_{kind}{depth}{endian}" for kind, depths in (("s", (16, 24, 32)), ("f", (32, 64)))
               for depth in depths for endian in ("le", "be"))}
+decoders = {"mp3", "flac", "vorbis", "opus", "aac", "alac", "ac3", "wmav2", "mp2",
+            "h264", "vp9", "av1", "libdav1d", "mpeg4", "mpeg2video", "wmv2",
+            *(name for name in encoders if name.startswith("pcm_"))}
 for category, names in (
     ("encoder", encoders),
+    ("decoder", decoders),
     ("demuxer", {profile.demuxer for profile in MEDIA.values()}),
     ("muxer", {profile.muxer for profile in MEDIA.values()}),
 ):
