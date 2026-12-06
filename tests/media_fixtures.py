@@ -102,11 +102,14 @@ def check_media_settings(run, save, convert, folder):
         assert video["codec_name"] == codec and Fraction(video["avg_frame_rate"]) == 24
         assert audio["codec_name"] == MEDIA[target].audio[0]
 
-    run("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=65x49:r=15:d=1.2",
-        "-f", "lavfi", "-i", "testsrc=s=82x60:r=20:d=1.2", "-f", "lavfi", "-i",
-        "sine=r=44100:d=1.2", "-f", "lavfi", "-i", "sine=r=48000:d=1.2",
-        "-map", "0:v", "-map", "1:v", "-map", "2:a", "-map", "3:a",
-        "-c:v", "libx264", "-pix_fmt", "yuv444p", "-threads", "1", "-c:a", "aac", f"{folder}/tracks.mp4")
+    for index, (size, fps, rate) in enumerate((("65x49", 15, 44100), ("82x60", 20, 48000))):
+        run("ffmpeg", "-v", "error", "-y", "-filter_threads", "1",
+            "-f", "lavfi", "-i", f"testsrc=s={size}:r={fps}:d=1.2",
+            "-f", "lavfi", "-i", f"sine=r={rate}:d=1.2",
+            "-c:v", "libx264", "-pix_fmt", "yuv444p", "-threads:v", "1",
+            "-c:a", "aac", "-threads:a", "1", f"{folder}/track-{index}.mp4")
+    run("ffmpeg", "-v", "error", "-y", "-i", f"{folder}/track-0.mp4", "-i", f"{folder}/track-1.mp4",
+        "-map", "0:v", "-map", "1:v", "-map", "0:a", "-map", "1:a", "-c", "copy", f"{folder}/tracks.mp4")
     _, (video, audio) = checked("tracks.mp4", "mkv", {})
     assert (video["width"], video["height"], audio["sample_rate"]) == (66, 50, "44100"), (video, audio)
     _, (video, audio) = checked("tracks.mp4", "mkv", {"video_track": 1, "audio_track": 1, "fps": 24})
@@ -129,8 +132,9 @@ def check_media_settings(run, save, convert, folder):
     assert audio["codec_name"] == "vorbis"
 
     # Alter presentation timestamps to exercise variable-frame-rate retiming.
-    run("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=12",
-        "-vf", r"select=not(mod(n\\,3))+not(mod(n\\,5))", "-fps_mode", "vfr",
+    run("ffmpeg", "-v", "error", "-y", "-filter_threads", "1", "-f", "lavfi", "-i",
+        "testsrc2=s=320x180:r=25:d=12",
+        "-vf", r"select=not(mod(n\,3))+not(mod(n\,5))", "-fps_mode", "vfr",
         "-c:v", "libx264", "-threads", "1", "-an", f"{folder}/variable.mp4")
     path, (stream,) = checked("variable.mp4", "mkv", {"video_codec": "av1", "video_kbps": 300})
     assert (stream["codec_name"], stream["width"], stream["height"]) == ("av1", 320, 180)
