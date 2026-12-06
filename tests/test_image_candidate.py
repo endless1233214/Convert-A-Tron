@@ -5,6 +5,7 @@ import struct
 
 import pytest
 
+from pillow_heif import from_pillow
 from PIL import Image, ImageCms
 import httpx
 
@@ -185,3 +186,22 @@ def test_cumulative_decoded_pixel_limit():
     response = request("large.apng", sample, "webp", '{"preserve_sequence":true}')
     assert response.status_code == 422
     assert "malformed" in response.json()["detail"].lower()
+
+
+def test_oversized_heic_metadata_removal_and_conditional_advertising():
+    oversized = Image.new("RGB", (4000, 4001), "blue")
+    source = io.BytesIO()
+    from_pillow(oversized).save(source)
+    data = source.getvalue()
+    with httpx.Client(base_url=BASE_URL, timeout=60) as client:
+        probe = client.post("/api/identify", files={"file": ("oversized.heic", data)})
+        assert probe.json()["format"] == "heic", probe.text
+        assert client.delete("/api/staged", headers={"Authorization": "Bearer " + probe.json()["upload_token"]}).status_code == 204
+        stripped = client.post("/api/strip-metadata", files={"file": ("oversized.heic", data)})
+        assert stripped.status_code == 422, stripped.text
+        png = io.BytesIO()
+        oversized.save(png, "PNG")
+        probe = client.post("/api/identify", files={"file": ("oversized.png", png.getvalue())})
+        assert probe.json()["format"] == "png", probe.text
+        assert "heic" not in {edge["destination"] for edge in probe.json()["options"]}
+        assert client.delete("/api/staged", headers={"Authorization": "Bearer " + probe.json()["upload_token"]}).status_code == 204

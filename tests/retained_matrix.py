@@ -21,11 +21,11 @@ from app.image_fixtures import advanced_sample, check_image_output, check_sequen
 from app.image_options import SEQUENCE_FIDELITY
 from app.formats import IMAGE_OUTPUTS
 from app.registry import BY_PAIR, DIRECT_EDGES, PDF_RENDER, name_hint, options_for
-from app.retained_adapters import odt
+from app.office_formats import OFFICE_FORMATS
+from app.office_fixtures import SEED, check_office_content, check_office_pdf, office_seed
 from app.supervision import Attempt, Outcome
 
 WAV = 'sample.wav'
-TEXT = 'Retained input fixture'
 
 
 def run_tool(*args):
@@ -34,31 +34,12 @@ def run_tool(*args):
         raise RuntimeError(f'{args[0]} fixture generation failed: {proc.stderr.decode(errors="replace")}')
 
 
-def office_seed(kind: str) -> bytes:
-    if kind == 'odt':
-        return odt()
-    kind_name = 'spreadsheet' if kind == 'ods' else 'presentation'
-    pkg = f'application/vnd.oasis.opendocument.{kind_name}'
-    body = ('<office:spreadsheet><table:table table:name="Sheet"><table:table-row><table:table-cell office:value-type="string">'
-            f'<text:p>{TEXT}</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet>' if kind == 'ods'
-            else '<office:presentation><draw:page draw:name="Slide"><draw:frame svg:width="4cm" svg:height="2cm">'
-                 f'<draw:text-box><text:p>{TEXT}</text:p></draw:text-box></draw:frame></draw:page></office:presentation>')
-    content = ('<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
-               'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" '
-               'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
-               'xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" '
-               'xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" office:version="1.2">'
-               f'<office:body>{body}</office:body></office:document-content>')
-    manifest = ('<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">'
-                f'<manifest:file-entry manifest:full-path="/" manifest:media-type="{pkg}"/>'
-                '<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>'
-                '</manifest:manifest>')
-    output = io.BytesIO()
-    with zipfile.ZipFile(output, 'w') as z:
-        z.writestr('mimetype', pkg)
-        z.writestr('content.xml', content)
-        z.writestr('META-INF/manifest.xml', manifest)
-    return output.getvalue()
+def office_convert(folder: Path, name: str, source: str, destination: str) -> bytes:
+    (folder / f"{name}.{destination}").unlink(missing_ok=True)
+    run_tool("env", f"HOME={folder}", "libreoffice", f"-env:UserInstallation={(folder / 'profile').as_uri()}",
+             "--headless", "--convert-to", f"{destination}:{OFFICE_FORMATS[destination].filter}",
+             "--outdir", str(folder), str(folder / f"{name}.{source}"))
+    return (folder / f"{name}.{destination}").read_bytes()
 
 
 def fixtures(folder: Path) -> dict:
@@ -81,13 +62,11 @@ def fixtures(folder: Path) -> dict:
                  '-i',str(folder / WAV),'-shortest','-c:v',codec,'-threads','1','-c:a',acodec,str(folder / f'sample.{kind}'))
     run_tool('ffmpeg','-v','error','-f','lavfi','-i','color=blue:s=64x48:r=10:d=0.5',
              '-c:v','libx264','-threads','1',str(folder / 'silent.mp4'))
-    for kind in ('odt','ods','odp'):
-        (folder / f'sample.{kind}').write_bytes(office_seed(kind))
-    for spec in ('doc/odt/MS Word 97', 'docx/odt/Office Open XML Text', 'xls/ods/MS Excel 97',
-                 'xlsx/ods/Calc MS Excel 2007 XML', 'ppt/odp/MS PowerPoint 97', 'pptx/odp/Impress MS PowerPoint 2007 XML'):
-        extension, source, filter_name = spec.split('/')
-        run_tool('env', f'HOME={folder}', 'libreoffice', f'-env:UserInstallation={(folder / "profile").as_uri()}', '--headless',
-                 '--convert-to', f'{extension}:{filter_name}', '--outdir', str(folder), str(folder / f'sample.{source}'))
+    for kind in SEED.values():
+        (folder / f"sample.{kind}").write_bytes(office_seed(kind))
+    for kind, spec in OFFICE_FORMATS.items():
+        if kind not in SEED.values():
+            office_convert(folder, "sample", SEED[spec.family], kind)
     pdf = PdfWriter()
     pdf.add_blank_page(width=144, height=144)
     with (folder / 'sample.pdf').open('wb') as out:
@@ -144,8 +123,52 @@ def exercise_matrix(base: Path, lifetime):
         canonical[kind] = path
         data = execute(lifetime, base, path, ('identify','upload','json'))
         assert data['format'] == kind and data['status'] == 'identified', data
+
+    execute(lifetime, base, canonical["odt"], ("convert", "odt", "ods"), Outcome.FAILURE)
+    execute(lifetime, base, canonical["odt"], ("convert", "odt", "docx", '{"quality":90}'), Outcome.FAILURE)
+    protected = isolated / "encrypted-office"
+    with zipfile.ZipFile(io.BytesIO(office_seed("ods"))) as original, zipfile.ZipFile(protected, "w") as encrypted:
+        for name in original.namelist():
+            item = original.read(name)
+            if name == "META-INF/manifest.xml":
+                item = item.replace(
+                    b'manifest:media-type="text/xml"/>',
+                    b'manifest:media-type="text/xml"><manifest:encryption-data/></manifest:file-entry>',
+                )
+            encrypted.writestr(name, item)
+    protected.chmod(0o400)
+    assert execute(lifetime, base, protected, ("identify", "upload", "json"))["status"] == "encrypted"
+    execute(lifetime, base, protected, ("convert", "ods", "xlsx"), Outcome.FAILURE)
+    settings = ("convert", "odt", "docx")
+    running = Attempt.create(base / uuid.uuid4().hex, canonical["odt"]).start(
+        lifetime, "app.retained_worker:run", 20, arguments=settings)
+    running.cancel()
+    finished = running.wait()
+    assert finished.outcome is Outcome.CANCELLED and running.launcher.returncode == Outcome.CANCELLED
+    shutil.rmtree(finished.attempt.path)
+    bounded = Path("/bounded")
+    exhausted = Attempt.create(bounded / uuid.uuid4().hex, canonical["odt"])
+    with (bounded / "office-pressure").open("w+b") as filler:
+        free = os.statvfs(bounded)
+        os.posix_fallocate(filler.fileno(), 0, free.f_bavail * free.f_frsize)
+        finished = exhausted.start(lifetime, "app.retained_worker:run", 20, arguments=settings).wait()
+        assert finished.outcome is Outcome.STORAGE
+        assert not (finished.attempt.path / "output.docx").exists()
+    (bounded / "office-pressure").unlink()
+    shutil.rmtree(exhausted.path)
+    print("PASS retained Office rejection, encryption, cancellation with reaping and storage exhaustion", flush=True)
+
     for edge in (*DIRECT_EDGES, PDF_RENDER):
-        execute(lifetime, base, canonical[edge.source], (edge.operation,edge.source,edge.destination))
+        raw = execute(lifetime, base, canonical[edge.source], (edge.operation, edge.source, edge.destination))
+        if edge.source in OFFICE_FORMATS and edge.destination == "pdf":
+            check_office_pdf(raw, OFFICE_FORMATS[edge.source].family)
+        if edge.destination in OFFICE_FORMATS:
+            spec = OFFICE_FORMATS[edge.destination]
+            target = SEED[spec.family]
+            if edge.destination != target:
+                (source_dir / f"readback.{edge.destination}").write_bytes(raw)
+                raw = office_convert(source_dir, "readback", edge.destination, target)
+            check_office_content(raw, edge.source, edge.destination)
     for source, output in SEQUENCE_FIDELITY:
         path = isolated / f"sequence-{source}"
         path.write_bytes(sequence_sample(source))

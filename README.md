@@ -10,10 +10,12 @@ A privacy-focused file converter for Docker, Dockge, and NAS platforms. Drop in 
 | HEIC/HEIF/HIF | JPG, PNG, WebP, BMP, GIF, TIFF |
 | MP3, WAV, FLAC, OGG, M4A, AAC | Other formats in the audio group |
 | MP4, MKV, MOV, WebM, AVI | Other formats in the video group, or extract audio to a format in the audio group |
-| DOC, DOCX, ODT, XLS, XLSX, PPT, PPTX | PDF |
+| DOC, DOCX, ODT, RTF | Other text document formats in this group, PDF |
+| XLS, XLSX, ODS | Other spreadsheet formats in this group, PDF |
+| PPT, PPTX, ODP | Other presentation formats in this group, PDF |
 | PDF | Merge PDFs in selection order or render pages to a PNG ZIP |
 
-The app also offers image metadata removal. Image tools use the first frame or page of animated and multi-page inputs. Video outputs retain the first video stream and, when present, the first audio stream. Audio extraction requires an audio stream. Transcoding, Office rendering, and image conversions can change fidelity or discard content. Exact implemented choices and aliases are exposed at `/api/capabilities`. The qualification workflow records which operations passed for each candidate.
+The app also offers image metadata removal. Single-image conversions default to the first frame or page. Selected routes support explicit frame selection or sequence preservation. Video outputs retain the first video stream and, when present, the first audio stream. Audio extraction requires an audio stream. Transcoding, Office conversion, and image conversion can change fidelity or discard content. Exact implemented choices and aliases are exposed at `/api/capabilities`. The qualification workflow records which operations passed for each candidate.
 
 ## Run locally or on a private server
 

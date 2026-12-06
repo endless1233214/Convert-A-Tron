@@ -1,10 +1,10 @@
 # Convert-A-Tron development handoff
 
-005A-2 stacks directly on [draft PR #12](https://github.com/endless1233214/Convert-A-Tron/pull/12) at `eea7d593041202ea08d3e1ea069ae89d94798f98`. Its seven-artifact NAS archive passed size and hash verification. The offline index reproduced `sha256:74b2d981fc85901981d000f19224b0ae5041161d3f5c359d134078971692209b`. [005A baseline qualification](https://github.com/endless1233214/Convert-A-Tron/actions/runs/47552027215)
+005B starts from exact [draft PR #13](https://github.com/endless1233214/Convert-A-Tron/pull/13) head d8d1f3770efbcdec556c716de5d445f2f71b11de. All seven ZIPs from [run 47575597234](https://github.com/endless1233214/Convert-A-Tron/actions/runs/47575597234) matched their GitHub sizes and hashes on the owner NAS in Convert-A-Tron-artifacts/m005a2-47575597234. The offline OCI build reproduced sha256:a47f81c800fddb03664f8e95d62b705d486614aaa3d8b379e0f21186fe2a720b. The archive's VERIFICATION.md binds candidate and independent reports to the checks.
 
-The current candidate expands general direct routes from 141 to 328 across the same 35 recognized inputs, adds HEIC output and four explicit sequence-preserving modes, and exposes accepted per-file image settings in the durable batch interface. The stacked draft records the immutable candidate revision, native results, image digests and remaining release blockers. [Capability matrix](CAPABILITIES.md) · [Image fidelity, security and qualification](005a-2-image-compatibility.md) · [005A history](005a-advanced-images.md)
+The candidate adds 24 editable text, spreadsheet and presentation routes and three PDF exports, for 38 recognized inputs and 355 general direct edges. HEIC metadata removal now uses the same encoder limits as direct conversion. Draft PR #14 records exact source, native evidence, candidate digests and remaining release blockers. [Stacked draft](https://github.com/endless1233214/Convert-A-Tron/pull/14) · [Capability matrix](CAPABILITIES.md) · [Office fidelity, policy, and qualification](005b-office-conversion.md) · [005A-2 evidence](005a-2-image-compatibility.md)
 
-Independent ChatGPT and owner review precede any release action. The next major milestone is 005B, Office and editable document conversion.
+Independent ChatGPT and owner review precede release action. The proposed next bounded milestone is 005C for expanded audio and video.
 
 ## 004B-5 history
 

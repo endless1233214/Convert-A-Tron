@@ -72,6 +72,8 @@ provision background
 run background
 provision batch
 run batch
+provision office-batch
+run office-batch
 if [[ $mode == disk ]]; then
     for point in probe:execution_claimed probe:attempt_committed conversion_scheduled attempt_before_launch \
                  attempt_launched attempt_reaped output_validated output_copied output_file_synced output_directory_synced \

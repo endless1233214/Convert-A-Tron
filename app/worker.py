@@ -27,8 +27,10 @@ def main() -> int:
         return 73 if exc.errno in {errno.ENOSPC, errno.EDQUOT} else 65
     except Exception:
         return 65
-    if operation == "convert" and output == "pdf":
-        # The validated PDF is already on disk. A one-shot Office worker has
+    from .office_formats import OFFICE_FORMATS
+
+    if operation == "convert" and extension in OFFICE_FORMATS:
+        # The validated result is already on disk. A one-shot Office worker has
         # no reusable state; do not run the native process-global exit hooks.
         os._exit(0)
     return 0

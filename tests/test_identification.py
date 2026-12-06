@@ -56,12 +56,12 @@ def test_graph_preserves_baseline_and_covers_distinct_image_pairs():
     actual = {(edge.source, edge.destination) for edge in DIRECT_EDGES}
     assert len(image_ids) == 16 and len(baseline) == 54
     assert baseline <= actual
-    assert sum(source not in image_ids for source, _ in actual) == 87
+    assert sum(source not in image_ids for source, _ in actual) == 114
     assert actual == {(spec.slug, output) for spec in FORMAT_SPECS for output in spec.outputs}
     assert {(source, output) for source, output in actual if source in image_ids} == {
         (source, output) for source in image_ids for output in image_ids if source != output or source == "tiff"
     }
-    assert len({edge.id for edge in DIRECT_EDGES}) == len(DIRECT_EDGES) == 328
+    assert len({edge.id for edge in DIRECT_EDGES}) == len(DIRECT_EDGES) == 355
     assert all(edge.fidelity for edge in DIRECT_EDGES)
 
 
@@ -167,3 +167,14 @@ def test_encrypted_and_ordinary_pdf_explicitly_distinguished(tmp_path):
     writer.write(target)
     assert identify(target)["status"] == "encrypted"
     assert all(edge.operation == "pdf-to-images" for edge in options_for("pdf", {}))
+
+
+@pytest.mark.parametrize("geometry", [{"width": 8193}, {"height": 8193}, {"width": 4001, "height": 4000}])
+def test_heic_unavailable_when_known_geometry_exceeds_limits(geometry):
+    assert "heic" not in {edge.destination for edge in options_for("png", geometry)}
+    assert "jpg" in {edge.destination for edge in options_for("png", geometry)}
+
+
+def test_heic_remains_available_when_geometry_is_incomplete():
+    assert "heic" in {edge.destination for edge in options_for("png", {"width": 4000})}
+    assert "heic" in {edge.destination for edge in options_for("png", {"width": 4000, "height": 4000})}

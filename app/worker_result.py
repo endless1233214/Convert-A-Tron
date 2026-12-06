@@ -15,7 +15,8 @@ from . import config
 from .jobs import Job
 from .image_formats import advanced_signature, heic_output_signature, tga_header
 from .image_options import MAX_IMAGE_FRAMES
-from .registry import INPUT_IDS
+from .office_formats import OFFICE_FORMATS, office_signature
+from .registry import INPUT_IDS, mime_types
 
 CHUNK_BYTES = 128 * 1024
 RESULT_NAME = re.compile(r"(?:output\.[a-z0-9]{2,5}|identification\.json)")
@@ -39,7 +40,7 @@ def checked_fd(job: Job, name: str, limit: int) -> tuple[int, int]:
 
 
 STATUSES = {"identified", "unknown", "unsupported", "ambiguous", "malformed", "encrypted", "unavailable"}
-FLAG_FIELDS = {"animated", "default_image", "has_audio", "has_video"}
+FLAG_FIELDS = {"animated", "default_image", "has_audio", "has_video", "linked_media"}
 NUMBER_FIELDS = {"width", "height", "pages"}
 TEXT_FIELDS = {"container", "limit"}
 LIST_FIELDS = {"audio_codecs", "video_codecs"}
@@ -87,6 +88,8 @@ def matches_output(head: bytes, kind: str) -> bool:
         "flac": (b"fLaC",), "ogg": (b"OggS",), "mkv": (b"\x1a\x45\xdf\xa3",),
         "webm": (b"\x1a\x45\xdf\xa3",), "zip": (b"PK\x03\x04",), "pdf": (b"%PDF-",),
     }
+    if kind in OFFICE_FORMATS:
+        return office_signature(head, kind)
     if kind == "pcx":
         return len(head) >= 4 and head[:4] == b"\x0a\x05\x01\x08"
     if kind == "tga":
@@ -107,7 +110,7 @@ def matches_output(head: bytes, kind: str) -> bool:
 
 
 def download_mime(kind: str) -> str:
-    return "image/heic" if kind == "heic" else "application/octet-stream"
+    return mime_types(kind)[0] if kind == "heic" or kind in OFFICE_FORMATS else "application/octet-stream"
 
 
 class Download(StreamingResponse):

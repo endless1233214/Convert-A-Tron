@@ -40,6 +40,8 @@ def run_operation(operation: str, job: Path, extension: str, output: str, *, ret
         else:
             adapter.convert(source, destination, extension, output)
         features = same_content(destination, output)
+        if edge.engine == "office.libreoffice" and features.get("linked_media"):
+            raise ValueError("Office output contains linked media")
         if edge.engine == "media.ffmpeg" and not all(features.get(key) is True for key in edge.requires):
             raise ValueError("Output does not contain the expected tracks")
     elif operation in STANDALONE_ENGINES:

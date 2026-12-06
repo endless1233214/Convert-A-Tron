@@ -9,7 +9,7 @@ from PIL import Image, ImageCms, ImageOps
 from pillow_heif import register_heif_opener
 
 from .. import config
-from ..image_formats import ADVANCED_IMAGES, heic_output_signature
+from ..image_formats import ADVANCED_IMAGES, heic_geometry_allowed, heic_output_signature
 from ..image_options import MAX_IMAGE_FRAMES, MAX_SEQUENCE_PIXELS
 
 register_heif_opener()
@@ -20,8 +20,6 @@ IMAGE_WRITERS = {"jpg": "JPEG", "tiff": "TIFF", "heic": "HEIF", **{kind: spec.pi
 ICC_OUTPUTS = {"jpg", "png", "webp", "tiff", "avif", "heic"}
 ICC_MODES = {"L": b"GRAY", "RGB": b"RGB ", "CMYK": b"CMYK"}
 HEIC_SETTINGS = {"chroma": "420", "enc_params": {"x265:pools": "none", "x265:frame-threads": "1"}}
-MAX_HEIC_PIXELS = 16_000_000
-MAX_HEIC_SIDE = 8192
 
 
 def check_geometry(image: Image.Image) -> None:
@@ -165,8 +163,7 @@ def convert_image(source: Path, destination: Path, output_format: str, *, input_
     with open_image(source, input_format) as original:
         original.seek(options.get("frame", 0))
         check_geometry(original)
-        if output_format == "heic" and (original.width * original.height > MAX_HEIC_PIXELS
-                                       or max(original.size) > MAX_HEIC_SIDE):
+        if output_format == "heic" and not heic_geometry_allowed(*original.size):
             raise ValueError("HEIC encoding exceeds its geometry limit")
         image, settings = prepare_image(original, input_format, output_format, options)
         image.save(destination, format=IMAGE_WRITERS.get(output_format, output_format.upper()), **settings)
@@ -193,14 +190,17 @@ def validate_image(path: Path, kind: str, dimensions: tuple[int, int]) -> None:
 
 
 def strip_image_metadata(source: Path, destination: Path) -> None:
+    if destination.suffix == ".heic":
+        dimensions = convert_image(source, destination, "heic", input_format="heic",
+                                   options={"strip_metadata": True})
+        validate_image(destination, "heic", dimensions)
+        return
     with open_image(source, source.suffix[1:]) as original:
         clean = ImageOps.exif_transpose(original)
         transparency = clean.info.get("transparency")
         clean.info.clear()
         clean.getexif().clear()
         options = {"transparency": transparency} if transparency is not None else {}
-        if original.format == "HEIF":
-            options.update(HEIC_SETTINGS)
         clean.save(destination, format=original.format, **options)
 
 

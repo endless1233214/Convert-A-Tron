@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import re
 
+from .image_formats import MAX_HEIC_PIXELS, MAX_HEIC_SIDE
+
 MAX_IMAGE_FRAMES = 64
 MAX_SEQUENCE_PIXELS = 80_000_000
 MAX_SEQUENCE_FRAME_BYTES = 64 * 1024 * 1024
@@ -93,7 +95,8 @@ def image_fidelity(source: str, destination: str) -> tuple[str, str]:
     elif destination == "avif":
         note = "Lossy 8-bit AVIF with alpha. The quality setting controls color compression."
     elif destination == "heic":
-        note = "Lossy 8-bit HEIC with alpha. HDR, depth data and Apple-specific features are omitted."
+        note = (f"Lossy 8-bit HEIC with alpha. Allows up to {MAX_HEIC_PIXELS:,} pixels and "
+                f"{MAX_HEIC_SIDE:,} pixels per side. HDR, depth data and Apple-specific features are omitted.")
     elif destination == "webp":
         note = "8-bit WebP with alpha. The default is lossy."
     elif destination in {"pbm", "pgm", "ppm", "pcx"}:
