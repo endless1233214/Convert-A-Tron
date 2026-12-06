@@ -16,6 +16,7 @@ function renderMediaSettings(fields, edge, values, {showTracks = true} = {}) {
     const label = document.createElement("label");
     const control = document.createElement(spec.choices ? "select" : "input");
     control.name = name;
+    control.setAttribute("aria-label", spec.label);
     if (spec.choices) {
       control.add(new Option("Default", ""));
       for (const choice of spec.choices) {
