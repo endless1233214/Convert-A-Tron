@@ -24,7 +24,7 @@ from . import config
 from .execution import WORKER_ENV
 from .isolation import configure_worker, protect_worker_lifetime
 from .landlock import file_identity, prctl
-from .worker_result import checked_fd, matches_output
+from .worker_result import SIGNATURE_BYTES, checked_fd, matches_output
 
 if TYPE_CHECKING:
     from .recovery_fence import Lifetime
@@ -217,7 +217,7 @@ class FinishedAttempt:
             name = f"output.{kind}"
             fd, size = checked_fd(Job(self.attempt.path, directory), name, config.MAX_OUTPUT_MB * config.MIB)
             try:
-                if not matches_output(os.pread(fd, 32, 0), kind):
+                if not matches_output(os.pread(fd, SIGNATURE_BYTES, 0), kind):
                     raise ValueError("Unexpected output format")
                 before = os.fstat(fd)
                 with os.fdopen(os.dup(fd), "rb") as stream:

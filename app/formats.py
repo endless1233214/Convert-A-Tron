@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .image_formats import ADVANCED_IMAGES
+from .media_formats import AUDIO_OUTPUTS, MEDIA, SAME_CONTAINER, VIDEO_OUTPUTS
 from .office_formats import OFFICE_FORMATS
 
 
@@ -29,17 +30,7 @@ OUTPUT_LABELS = {
     "gif": "GIF",
     "tiff": "TIFF",
     "heic": "HEIC",
-    "mp3": "MP3",
-    "wav": "WAV",
-    "flac": "FLAC",
-    "ogg": "OGG",
-    "m4a": "M4A",
-    "aac": "AAC",
-    "mp4": "MP4",
-    "mkv": "MKV",
-    "mov": "MOV",
-    "webm": "WebM",
-    "avi": "AVI",
+    **{kind: profile.label for kind, profile in MEDIA.items()},
     "pdf": "PDF",
     **{kind: kind.upper() for kind in OFFICE_FORMATS},
 }
@@ -54,24 +45,6 @@ IMAGE_OUTPUTS = (
     "heic",
     *ADVANCED_IMAGES,
 )
-
-AUDIO_OUTPUTS = (
-    "mp3",
-    "wav",
-    "flac",
-    "ogg",
-    "m4a",
-    "aac",
-)
-
-VIDEO_OUTPUTS = (
-    "mp4",
-    "mkv",
-    "mov",
-    "webm",
-    "avi",
-)
-
 
 def _image(
     slug: str,
@@ -89,22 +62,13 @@ def _image(
     )
 
 
-def _media(
-    slug: str,
-    label: str,
-    category: str,
-    description: str,
-) -> FormatSpec:
+def _media(slug: str) -> FormatSpec:
+    profile = MEDIA[slug]
+    available = (*AUDIO_OUTPUTS, *VIDEO_OUTPUTS) if profile.video else AUDIO_OUTPUTS
+    description = ("Convert video or extract its audio." if profile.video else "Convert audio to a supported format.")
     return FormatSpec(
-        slug=slug,
-        label=label,
-        category=category,
-        description=description,
-        extensions=(slug,),
-        outputs=tuple(
-            output for output in AUDIO_OUTPUTS + (VIDEO_OUTPUTS if category == "Video" else ())
-            if output != slug
-        ),
+        slug, profile.label, "Video" if profile.video else "Audio", description, (slug, *profile.aliases),
+        tuple(output for output in available if output != slug or slug in SAME_CONTAINER),
     )
 
 
@@ -152,73 +116,7 @@ FORMAT_SPECS = (
     *(_image(kind, info.label, f"Convert a {info.label} image to another supported format.",
              info.extensions) for kind, info in ADVANCED_IMAGES.items()),
 
-    _media(
-        "mp3",
-        "MP3",
-        "Audio",
-        "Convert an MP3 audio file into another audio or media container.",
-    ),
-    _media(
-        "wav",
-        "WAV",
-        "Audio",
-        "Convert an uncompressed WAV recording into another format.",
-    ),
-    _media(
-        "flac",
-        "FLAC",
-        "Audio",
-        "Convert lossless FLAC audio into another supported format.",
-    ),
-    _media(
-        "ogg",
-        "OGG",
-        "Audio",
-        "Convert an OGG audio file into another supported format.",
-    ),
-    _media(
-        "m4a",
-        "M4A",
-        "Audio",
-        "Convert an M4A audio file into another supported format.",
-    ),
-    _media(
-        "aac",
-        "AAC",
-        "Audio",
-        "Convert an AAC audio file into another supported format.",
-    ),
-
-    _media(
-        "mp4",
-        "MP4",
-        "Video",
-        "Convert an MP4 video or extract its audio.",
-    ),
-    _media(
-        "mkv",
-        "MKV",
-        "Video",
-        "Convert an MKV video or extract its audio.",
-    ),
-    _media(
-        "mov",
-        "MOV",
-        "Video",
-        "Convert a QuickTime MOV video or extract its audio.",
-    ),
-    _media(
-        "webm",
-        "WebM",
-        "Video",
-        "Convert a WebM video or extract its audio.",
-    ),
-    _media(
-        "avi",
-        "AVI",
-        "Video",
-        "Convert an AVI video or extract its audio.",
-    ),
+    *(_media(slug) for slug in MEDIA),
 
     *(FormatSpec(
         slug=kind,

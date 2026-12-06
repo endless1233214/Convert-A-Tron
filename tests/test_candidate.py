@@ -19,9 +19,11 @@ from pypdf import PdfReader, PdfWriter
 from app.image_formats import ADVANCED_IMAGES
 from app.office_formats import OFFICE_FORMATS
 from app.registry import DIRECT_EDGES
+from media_fixtures import check_media_output, check_media_settings, media_inputs
+from app.media_formats import MEDIA
 from office_fixtures import SEED, TEXT, check_office_content, check_office_pdf, office_seed
 from image_fixtures import advanced_sample, check_image_output
-from app.formats import FORMATS, FORMAT_SPECS, IMAGE_OUTPUTS, VIDEO_OUTPUTS
+from app.formats import FORMATS, FORMAT_SPECS, IMAGE_OUTPUTS
 
 BASE_URL = os.getenv("CONVERTATRON_SMOKE_URL")
 CONTAINER = os.getenv("CONVERTATRON_SMOKE_CONTAINER")
@@ -82,18 +84,8 @@ def fixtures():
         output.writeframes(bytes(16000))
     save("sample.wav", wav.getvalue())
     data["wav"] = wav.getvalue()
-    audio_codecs = {"flac": "flac", "mp3": "libmp3lame", "ogg": "libvorbis", "aac": "aac", "m4a": "aac"}
-    video_codecs = {"mp4": ("libx264", "aac"), "mkv": ("libx264", "aac"), "mov": ("libx264", "aac"),
-                    "webm": ("libvpx-vp9", "libopus"), "avi": ("mpeg4", "libmp3lame")}
-    for slug, codec in audio_codecs.items():
-        docker("ffmpeg", "-nostdin", "-v", "error", "-y", "-i", f"{FIXTURES}/sample.wav",
-               "-c:a", codec, f"{FIXTURES}/sample.{slug}")
-        data[slug] = load(f"sample.{slug}")
-    for slug, (video, audio) in video_codecs.items():
-        docker("ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "1", "-f", "lavfi", "-i",
-               "color=blue:s=64x48:r=10:d=0.5", "-i", f"{FIXTURES}/sample.wav", "-shortest",
-               "-c:v", video, "-threads", "1", "-c:a", audio, f"{FIXTURES}/sample.{slug}")
-        data[slug] = load(f"sample.{slug}")
+    media_inputs(docker, FIXTURES)
+    data.update({kind: load(f"sample.{kind}") for kind in MEDIA})
     for kind in SEED.values():
         data[kind] = office_seed(kind)
         save(f"sample.{kind}", data[kind])
@@ -121,11 +113,33 @@ def test_every_direct_pair(fixtures, edge):
         check_office_content(result, edge.source, output)
     else:
         save(f"checked.{output}", result)
-        probe = json.loads(docker("ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json",
-                                  f"{FIXTURES}/checked.{output}"))
-        expected = "video" if output in VIDEO_OUTPUTS else "audio"
-        assert probe["streams"][0]["codec_type"] == expected
-        assert 0.2 <= float(probe["format"]["duration"]) <= 1.0
+        check_media_output(docker, f"{FIXTURES}/checked.{output}", output)
+
+
+def test_media_options_and_tracks(fixtures):
+    def with_options(name, output, options):
+        response = httpx.post(f"{BASE_URL}/api/convert", files={"file": (name, load(name))},
+                              headers={"X-Conversion-Options": json.dumps(options)},
+                              data={"output_format": output}, timeout=60)
+        assert response.status_code == 200, response.text
+        return response.content
+
+    check_media_settings(docker, save, with_options, FIXTURES)
+    for bad in ("aiff", "ac3", "wma", "mpeg", "ts", "3gp", "flv", "asf"):
+        response = httpx.post(f"{BASE_URL}/api/convert", files={"file": (f"cut.{bad}", fixtures[bad][:16])},
+                              data={"output_format": "wav"}, timeout=60)
+        assert response.status_code == 422, (bad, response.text)
+    for name, output, options in (
+        ("sample.mov", "webm", {"video_codec": "h264"}),
+        ("sample.wav", "m4a", {"sample_depth": 24}),
+        ("sample.wav", "flac", {"sample_depth": 32}),
+        ("tracks.mp4", "mkv", {"audio_track": 2}),
+        ("sample.wav", "m4a", {"audio_codec": "alac", "sample_depth": 32}),
+    ):
+        response = httpx.post(f"{BASE_URL}/api/convert", files={"file": (name, load(name))},
+                              headers={"X-Conversion-Options": json.dumps(options)},
+                              data={"output_format": output}, timeout=60)
+        assert response.status_code == 400, response.text
 
 
 @pytest.mark.parametrize("spec", FORMAT_SPECS, ids=lambda spec: spec.slug)

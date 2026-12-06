@@ -11,8 +11,10 @@ from typing import Literal
 from .formats import AUDIO_OUTPUTS, FORMATS, INPUT_FORMATS, OUTPUT_ALIASES
 
 from .image_formats import ADVANCED_IMAGES, heic_geometry_allowed
+from .media_formats import LOSSLESS_AUDIO, MEDIA
+from .media_options import media_option_names, media_settings, validate_media_options
 from .office_formats import OFFICE_FORMATS
-from .image_options import SEQUENCE_FIDELITY, can_preserve_sequence, image_fidelity, image_options
+from .image_options import SEQUENCE_FIDELITY, can_preserve_sequence, image_fidelity, image_options, validate_options
 
 Status = Literal["implemented", "experimental", "planned"]
 
@@ -48,7 +50,7 @@ ENGINES = {
                "Reopen output with the expected format and validate geometry."),
         Engine("media.ffmpeg", "app.adapters.media", ("ffmpeg", "ffprobe"), (),
                "Bounded container signature and isolated demuxer/stream probe", ("probe_bytes", "streams", "timeout", "worker_memory", "output"),
-               "Probe the output container and require the intended audio/video stream."),
+               "Validate the output container, selected codecs, track counts and encoding characteristics."),
         Engine("office.libreoffice", "app.adapters.office", ("libreoffice",), ("olefile", "pypdf"),
                "Bounded OOXML/ODF, RTF and OLE document inspection",
                ("office_package", "pdf_pages", "timeout", "worker_memory", "output"),
@@ -65,6 +67,7 @@ ENGINES = {
 CATEGORY_ENGINE = {"Images": "images.pillow", "Audio": "media.ffmpeg", "Video": "media.ffmpeg", "Documents": "office.libreoffice"}
 PDF_ENGINE = "pdf.pypdf"
 EXTRA_MIME_TYPES = {
+    **{kind: (profile.mime,) for kind, profile in MEDIA.items()},
     **{kind: (spec.mime,) for kind, spec in ADVANCED_IMAGES.items()},
     "jpg": ("image/jpeg",), "wav": ("audio/wav", "audio/x-wav"), "mp3": ("audio/mpeg",),
     "m4a": ("audio/mp4", "audio/x-m4a"), "mov": ("video/quicktime",), "mkv": ("video/x-matroska",),
@@ -93,6 +96,11 @@ class Edge:
     operation: str = "convert"
     options: tuple[str, ...] = ()
     status: Status = "implemented"
+
+    def validate_options(self, options: dict, characteristics: dict) -> dict:
+        if self.engine == "media.ffmpeg":
+            return validate_media_options(self.destination, options, characteristics)
+        return validate_options(self.options, options, characteristics)
 
     def usable(self, characteristics: dict) -> bool:
         if self.destination == "heic" and not heic_geometry_allowed(characteristics.get("width"),
@@ -139,12 +147,13 @@ def direct_edge(source: str, destination: str) -> Edge:
                 fidelity += " Heading outline levels can be flattened."
     elif destination in AUDIO_OUTPUTS:
         required = ("has_audio",)
-        behavior = "extraction" if category == "Video" else "lossy" if destination not in {"wav", "flac"} else "transformation"
-        fidelity = "Keeps the first audio track. Video, other tracks, chapters and metadata are omitted; audio may be re-encoded."
+        behavior = "extraction" if category == "Video" else "lossy" if MEDIA[destination].audio[0] not in LOSSLESS_AUDIO else "transformation"
+        fidelity = "Re-encodes the first or selected audio track. Video, other tracks, chapters and source metadata are discarded."
     else:
         required = ("has_video",)
-        behavior, fidelity = "lossy", "Re-encodes the first video track and optional first audio track; subtitles and other tracks are omitted."
-    return Edge(f"{source}.to.{destination}", source, destination, engine, behavior, fidelity, required)
+        behavior, fidelity = "lossy", "Re-encodes the first or selected video and audio tracks. Subtitles, other tracks, attachments, chapters and source metadata are discarded."
+    settings = media_option_names(destination) if engine == "media.ffmpeg" else ()
+    return Edge(f"{source}.to.{destination}", source, destination, engine, behavior, fidelity, required, options=settings)
 
 
 DIRECT_EDGES = tuple(direct_edge(spec.slug, out) for spec in FORMATS.values() for out in spec.outputs)
@@ -181,4 +190,12 @@ def public_edge(edge: Edge, characteristics: dict | None = None) -> dict:
         data["options"] = tuple(option for option in edge.options if option != "preserve_sequence")
     if "preserve_sequence" in data["options"]:
         data["sequence_fidelity"] = SEQUENCE_FIDELITY[edge.source, edge.destination]
+    if edge.engine == "media.ffmpeg":
+        settings = media_settings(edge.destination, characteristics)
+        choices = {codec: media_settings(edge.destination, characteristics, {"audio_codec": codec})
+                   for codec in MEDIA[edge.destination].audio} if "audio_codec" in settings else {}
+        data["options"] = tuple(dict.fromkeys((*settings, *(key for fields in choices.values() for key in fields))))
+        data["media_settings"] = settings
+        if choices:
+            data["media_audio_settings"] = choices
     return data

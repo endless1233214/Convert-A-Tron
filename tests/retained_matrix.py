@@ -21,6 +21,8 @@ from app.image_fixtures import advanced_sample, check_image_output, check_sequen
 from app.image_options import SEQUENCE_FIDELITY
 from app.formats import IMAGE_OUTPUTS
 from app.registry import BY_PAIR, DIRECT_EDGES, PDF_RENDER, name_hint, options_for
+from app.media_formats import MEDIA
+from app.media_fixtures import check_media_output, check_media_settings, media_inputs
 from app.office_formats import OFFICE_FORMATS
 from app.office_fixtures import SEED, check_office_content, check_office_pdf, office_seed
 from app.supervision import Attempt, Outcome
@@ -32,6 +34,7 @@ def run_tool(*args):
     proc = subprocess.run(args, capture_output=True, timeout=20)
     if proc.returncode:
         raise RuntimeError(f'{args[0]} fixture generation failed: {proc.stderr.decode(errors="replace")}')
+    return proc.stdout
 
 
 def office_convert(folder: Path, name: str, source: str, destination: str) -> bytes:
@@ -54,12 +57,7 @@ def fixtures(folder: Path) -> dict:
     with wave.open(str(folder / WAV), 'wb') as out:
         out.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
         out.writeframes(bytes(16000))
-    for kind, codec in {'flac':'flac','mp3':'libmp3lame','ogg':'libvorbis','aac':'aac','m4a':'aac'}.items():
-        run_tool('ffmpeg','-v','error','-i',str(folder / WAV),'-c:a',codec,str(folder / f'sample.{kind}'))
-    for kind, (codec, acodec) in {'mp4':('libx264','aac'),'mkv':('libx264','aac'),'mov':('libx264','aac'),
-                                 'webm':('libvpx-vp9','libopus'),'avi':('mpeg4','libmp3lame')}.items():
-        run_tool('ffmpeg','-v','error','-f','lavfi','-i','color=blue:s=64x48:r=10:d=0.5',
-                 '-i',str(folder / WAV),'-shortest','-c:v',codec,'-threads','1','-c:a',acodec,str(folder / f'sample.{kind}'))
+    media_inputs(run_tool, folder)
     run_tool('ffmpeg','-v','error','-f','lavfi','-i','color=blue:s=64x48:r=10:d=0.5',
              '-c:v','libx264','-threads','1',str(folder / 'silent.mp4'))
     for kind in SEED.values():
@@ -169,6 +167,36 @@ def exercise_matrix(base: Path, lifetime):
                 (source_dir / f"readback.{edge.destination}").write_bytes(raw)
                 raw = office_convert(source_dir, "readback", edge.destination, target)
             check_office_content(raw, edge.source, edge.destination)
+        if edge.destination in MEDIA:
+            checked = source_dir / f"checked.{edge.destination}"
+            checked.write_bytes(raw)
+            check_media_output(run_tool, checked, edge.destination)
+
+    def media_convert(name, target, options):
+        source = isolated / name
+        source.write_bytes((source_dir / name).read_bytes())
+        source.chmod(0o400)
+        try:
+            return execute(lifetime, base, source, ("convert", source.suffix[1:], target, json.dumps(options)))
+        finally:
+            source.unlink()
+
+    check_media_settings(run_tool, lambda name, raw: (source_dir / name).write_bytes(raw), media_convert, source_dir)
+    video = source_dir / "variable.mp4"
+    args = ("convert", "mp4", "mkv", '{"video_codec":"av1","resolution":"1080p"}')
+    running = Attempt.create(base / uuid.uuid4().hex, video).start(
+        lifetime, "app.retained_worker:run", 20, arguments=args)
+    running.cancel()
+    finished = running.wait()
+    assert finished.outcome is Outcome.CANCELLED
+    shutil.rmtree(finished.attempt.path)
+    attempt = Attempt.create(base / uuid.uuid4().hex, video)
+    finished = attempt.start(lifetime, "app.retained_worker:run", 0.01, arguments=args).wait()
+    assert finished.outcome is Outcome.TIMEOUT
+    shutil.rmtree(finished.attempt.path)
+    execute(lifetime, Path("/bounded"), video, ("convert", "mp4", "mkv"), Outcome.STORAGE)
+    print("PASS media track options, decoded precision, cancellation, timeout and storage exhaustion", flush=True)
+
     for source, output in SEQUENCE_FIDELITY:
         path = isolated / f"sequence-{source}"
         path.write_bytes(sequence_sample(source))

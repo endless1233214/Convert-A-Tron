@@ -24,13 +24,14 @@
         <label class="file-picker">Source file<input type="file" name="file" accept="$accept" required></label>
         <label>Convert to<select name="output_format" required>$output_options</select></label>
         <p data-fidelity hidden></p>
-        <details data-image-settings hidden><summary>Image options</summary><div></div></details>
+        <details data-image-settings hidden><summary>Conversion settings</summary><div></div></details>
         <button>Convert & download</button>
         <div class="status" aria-live="polite"></div>
       </form>
     </section>
     <footer>Files stay on this server and temporary jobs are deleted. Maximum upload: <span id="limit">loading…</span>.</footer>
   </main>
+  <script src="/static/media-settings.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>
