@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
 
 from pypdf import PdfReader
@@ -43,7 +45,21 @@ def convert(source: Path, destination: Path, input_format: str, output_format: s
     user = profile / "user"
     user.mkdir(parents=True)
     (user / "registrymodifications.xcu").write_text(PROFILE, encoding="utf-8")
-    export(source, destination, profile, OFFICE_FORMATS[input_format].family, output_format)
+    staged = None
+    try:
+        if input_format == "xls" and output_format == "xlsx" and source.parent != destination.parent:
+            # Calc's XLSX exporter can fail after loading an extensionless
+            # retained workbook outside the writable attempt directory.
+            staged = destination.parent / "source.xls"
+            with source.open("rb") as original, os.fdopen(
+                os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400), "wb"
+            ) as copy:
+                shutil.copyfileobj(original, copy)
+            source = staged
+        export(source, destination, profile, OFFICE_FORMATS[input_format].family, output_format)
+    finally:
+        if staged is not None:
+            staged.unlink(missing_ok=True)
     if output_format == "pdf":
         with destination.open("rb") as handle:
             pdf = PdfReader(handle)
