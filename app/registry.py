@@ -10,7 +10,8 @@ from typing import Literal
 
 from .formats import AUDIO_OUTPUTS, FORMATS, INPUT_FORMATS, OUTPUT_ALIASES
 
-from .image_formats import ADVANCED_IMAGES
+from .image_formats import ADVANCED_IMAGES, heic_geometry_allowed
+from .office_formats import OFFICE_FORMATS
 from .image_options import SEQUENCE_FIDELITY, can_preserve_sequence, image_fidelity, image_options
 
 Status = Literal["implemented", "experimental", "planned"]
@@ -49,8 +50,9 @@ ENGINES = {
                "Bounded container signature and isolated demuxer/stream probe", ("probe_bytes", "streams", "timeout", "worker_memory", "output"),
                "Probe the output container and require the intended audio/video stream."),
         Engine("office.libreoffice", "app.adapters.office", ("libreoffice",), ("olefile", "pypdf"),
-               "Bounded ZIP package declarations or OLE directory streams", ("zip_metadata", "pdf_pages", "timeout", "worker_memory", "output"),
-               "Parse the PDF result and enforce the page limit."),
+               "Bounded OOXML/ODF, RTF and OLE document inspection",
+               ("office_package", "pdf_pages", "timeout", "worker_memory", "output"),
+               "Recheck editable document structure and content policy, or parse PDF and enforce its page limit."),
         Engine("pdf.pypdf", "app.adapters.pdf", (), ("pypdf",),
                "PDF header and isolated page/encryption probing", ("pdf_pages", "timeout", "worker_memory", "output"),
                "Parse the PDF result and enforce the page limit."),
@@ -67,11 +69,7 @@ EXTRA_MIME_TYPES = {
     "jpg": ("image/jpeg",), "wav": ("audio/wav", "audio/x-wav"), "mp3": ("audio/mpeg",),
     "m4a": ("audio/mp4", "audio/x-m4a"), "mov": ("video/quicktime",), "mkv": ("video/x-matroska",),
     "avi": ("video/x-msvideo",), "heic": ("image/heic", "image/heif"),
-    "doc": ("application/msword",), "xls": ("application/vnd.ms-excel",),
-    "ppt": ("application/vnd.ms-powerpoint",), "odt": ("application/vnd.oasis.opendocument.text",),
-    "docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document",),
-    "xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",),
-    "pptx": ("application/vnd.openxmlformats-officedocument.presentationml.presentation",),
+    **{kind: (spec.mime,) for kind, spec in OFFICE_FORMATS.items()},
     "pdf": ("application/pdf",), "zip": ("application/zip",),
 }
 
@@ -97,6 +95,11 @@ class Edge:
     status: Status = "implemented"
 
     def usable(self, characteristics: dict) -> bool:
+        if self.destination == "heic" and not heic_geometry_allowed(characteristics.get("width"),
+                                                                    characteristics.get("height")):
+            return False
+        if self.destination in OFFICE_FORMATS and characteristics.get("linked_media"):
+            return False
         return self.available and all(characteristics.get(key) is True for key in self.requires)
 
     @property
@@ -128,7 +131,10 @@ def direct_edge(source: str, destination: str) -> Edge:
         return Edge(f"{source}.to.{destination}", source, destination, engine, behavior, fidelity,
                     options=image_options(source, destination))
     elif category == "Documents":
-        behavior, fidelity = "rendering", "Produces a PDF; editable document structure and some layout may be lost."
+        if destination == "pdf":
+            behavior, fidelity = "rendering", "Produces a PDF; editable document structure and some layout may be lost."
+        else:
+            behavior, fidelity = "transformation", "Keeps supported content editable. Layout, formatting and features can change."
     elif destination in AUDIO_OUTPUTS:
         required = ("has_audio",)
         behavior = "extraction" if category == "Video" else "lossy" if destination not in {"wav", "flac"} else "transformation"

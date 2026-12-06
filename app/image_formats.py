@@ -64,3 +64,12 @@ def advanced_signature(head: bytes) -> str | None:
     if head.startswith(b"qoif"):
         return "qoi"
     return None
+
+
+MAX_HEIC_PIXELS = 16_000_000
+MAX_HEIC_SIDE = 8192
+
+
+def heic_geometry_allowed(width: int | None, height: int | None) -> bool:
+    return (all(side is None or 0 < side <= MAX_HEIC_SIDE for side in (width, height))
+            and (width is None or height is None or width * height <= MAX_HEIC_PIXELS))

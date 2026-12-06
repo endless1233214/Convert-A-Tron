@@ -45,4 +45,6 @@ See [Architecture](ARCHITECTURE.md) for the design boundaries and capability sta
 
 005A established the expanded image baseline with nine PNG-centered additions. 005A-2 expands direct capabilities, adds HEIC still output, bounds a small set of sequence-preserving operations and introduces per-file batch options. [005A scope and evidence](005a-advanced-images.md) · [005A-2 fidelity and evidence](005a-2-image-compatibility.md)
 
-005B covers Office and editable document conversion after independent review of the 005A-2 image checkpoint.
+005B adds editable Office conversion within text, spreadsheet and presentation families and qualifies their PDF exports. [Office coverage and release review](005b-office-conversion.md)
+
+005C should expand audio and video in a bounded set of well-supported codec and container combinations. Use direct routes, exercise actual stream and duration fidelity on both native platforms, and review decoder dependencies and licensing before broader release.

@@ -17,7 +17,9 @@ from pillow_heif import from_pillow
 from pypdf import PdfReader, PdfWriter
 
 from app.image_formats import ADVANCED_IMAGES
+from app.office_formats import OFFICE_FORMATS
 from app.registry import DIRECT_EDGES
+from office_fixtures import SEED, TEXT, check_office_content, check_office_pdf, office_seed
 from image_fixtures import advanced_sample, check_image_output
 from app.formats import FORMATS, FORMAT_SPECS, IMAGE_OUTPUTS, VIDEO_OUTPUTS
 
@@ -25,7 +27,6 @@ BASE_URL = os.getenv("CONVERTATRON_SMOKE_URL")
 CONTAINER = os.getenv("CONVERTATRON_SMOKE_CONTAINER")
 pytestmark = pytest.mark.skipif(not BASE_URL or not CONTAINER, reason="Requires a running candidate container")
 FIXTURES = "/tmp/qualification-fixtures"
-TEXT = "Convert A Tron qualification"
 
 
 def docker(*args, data=None):
@@ -39,6 +40,15 @@ def save(name, contents):
            f"{FIXTURES}/{name}", data=contents)
 
 
+def office_convert(name, source, destination):
+    filter_name = OFFICE_FORMATS[destination].filter
+    docker("rm", "-f", f"{FIXTURES}/{name}.{destination}")
+    docker("env", f"HOME={FIXTURES}", "libreoffice", f"-env:UserInstallation=file://{FIXTURES}/lo",
+           "--headless", "--convert-to", f"{destination}:{filter_name}", "--outdir", FIXTURES,
+           f"{FIXTURES}/{name}.{source}")
+    return load(f"{name}.{destination}")
+
+
 def load(name):
     return docker("python", "-c", "import sys; from pathlib import Path; sys.stdout.buffer.write(Path(sys.argv[1]).read_bytes())",
                   f"{FIXTURES}/{name}")
@@ -50,41 +60,6 @@ def convert(name, contents, output):
     assert response.status_code == 200, response.text
     assert response.headers["content-disposition"].startswith("attachment;")
     return response.content
-
-
-def make_document(kind, *, external=""):
-    types = {"odt": "text", "ods": "spreadsheet", "odp": "presentation"}
-    bodies = {
-        "odt": f"<office:text><text:p>{TEXT}</text:p>{external}</office:text>",
-        "ods": (f'<office:spreadsheet><table:table table:name="Fixture"><table:table-row>'
-                f'<table:table-cell office:value-type="string"><text:p>{TEXT}</text:p></table:table-cell>'
-                "</table:table-row></table:table></office:spreadsheet>"),
-        "odp": (f'<office:presentation><draw:page draw:name="Slide">'
-                '<draw:frame svg:x="1cm" svg:y="1cm" svg:width="18cm" svg:height="3cm">'
-                f'<draw:text-box><text:p>{TEXT}</text:p></draw:text-box></draw:frame>'
-                "</draw:page></office:presentation>"),
-    }
-    content = ('<?xml version="1.0" encoding="UTF-8"?>'
-               '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
-               'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" '
-               'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
-               'xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" '
-               'xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" '
-               'xmlns:xlink="http://www.w3.org/1999/xlink" office:version="1.3">'
-               f"<office:body>{bodies[kind]}</office:body></office:document-content>")
-    mime = f"application/vnd.oasis.opendocument.{types[kind]}"
-    manifest = ('<?xml version="1.0" encoding="UTF-8"?>'
-                '<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" '
-                'manifest:version="1.3">'
-                f'<manifest:file-entry manifest:full-path="/" manifest:media-type="{mime}"/>'
-                '<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>'
-                "</manifest:manifest>")
-    result = io.BytesIO()
-    with zipfile.ZipFile(result, "w") as archive:
-        archive.writestr("mimetype", mime)
-        archive.writestr("content.xml", content)
-        archive.writestr("META-INF/manifest.xml", manifest)
-    return result.getvalue()
 
 
 @pytest.fixture(scope="session")
@@ -119,17 +94,12 @@ def fixtures():
                "color=blue:s=64x48:r=10:d=0.5", "-i", f"{FIXTURES}/sample.wav", "-shortest",
                "-c:v", video, "-threads", "1", "-c:a", audio, f"{FIXTURES}/sample.{slug}")
         data[slug] = load(f"sample.{slug}")
-    for kind in ("odt", "ods", "odp"):
-        data[kind] = make_document(kind)
+    for kind in SEED.values():
+        data[kind] = office_seed(kind)
         save(f"sample.{kind}", data[kind])
-    filter_names = {"doc": ("odt", "MS Word 97"), "docx": ("odt", "Office Open XML Text"),
-                    "xls": ("ods", "MS Excel 97"), "xlsx": ("ods", "Calc MS Excel 2007 XML"),
-                    "ppt": ("odp", "MS PowerPoint 97"), "pptx": ("odp", "Impress MS PowerPoint 2007 XML")}
-    for slug, (source, filter_name) in filter_names.items():
-        docker("env", f"HOME={FIXTURES}", "libreoffice", f"-env:UserInstallation=file://{FIXTURES}/lo",
-               "--headless", "--convert-to", f"{slug}:{filter_name}", "--outdir", FIXTURES,
-               f"{FIXTURES}/sample.{source}")
-        data[slug] = load(f"sample.{slug}")
+    for slug, spec in OFFICE_FORMATS.items():
+        if slug not in data:
+            data[slug] = office_convert("sample", SEED[spec.family], slug)
     return data
 
 
@@ -141,7 +111,14 @@ def test_every_direct_pair(fixtures, edge):
     if spec.category == "Images":
         check_image_output(result, spec.slug, output)
     elif output == "pdf":
-        assert TEXT in " ".join(page.extract_text() for page in PdfReader(io.BytesIO(result)).pages)
+        check_office_pdf(result, OFFICE_FORMATS[spec.slug].family)
+    elif output in OFFICE_FORMATS:
+        spec = OFFICE_FORMATS[output]
+        canonical = SEED[spec.family]
+        if output != canonical:
+            save(f"readback.{output}", result)
+            result = office_convert("readback", output, canonical)
+        check_office_content(result, spec.family)
     else:
         save(f"checked.{output}", result)
         probe = json.loads(docker("ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json",
@@ -261,7 +238,7 @@ HTTPServer(("127.0.0.1", 18081), Probe).serve_forever()
                'configure_worker(Path("/tmp/qualification-fixtures")); '
                'assert subprocess.run([sys.executable, "-c", sys.argv[1]], capture_output=True).returncode != 0',
                f'import urllib.request; urllib.request.urlopen("{target}/child", timeout=1)')
-        linked = make_document("odt", external=(
+        linked = office_seed("odt", extra=(
             '<text:p><draw:frame svg:width="1cm" svg:height="1cm">'
             f'<draw:image xlink:href="{target}/document" xlink:type="simple"/>'
             '</draw:frame></text:p>'
@@ -339,3 +316,14 @@ for _ in range(50):
 else:
     raise AssertionError("Orphaned process was not reaped")
 """, pid)
+
+
+def test_office_cross_family_and_corrupt_inputs_are_rejected(fixtures):
+    for name, payload, output, status in (
+        ("wrong.xlsx", fixtures["odt"], "ods", 400),
+        ("bad.docx", b"PK\x03\x04broken", "odt", 422),
+        ("wrong.txt", br"{\rtf1\ansi {\object placeholder}}", "docx", 422),
+    ):
+        reply = httpx.post(f"{BASE_URL}/api/convert", files={"file": (name, payload)},
+                           data={"output_format": output}, timeout=30)
+        assert reply.status_code == status, reply.text

@@ -14,6 +14,7 @@ import threading
 import time
 import signal
 import uuid
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -132,9 +133,9 @@ async def request(method, path, headers=None, body=b"", *, peer="10.0.0.2", sche
     return start["status"], dict(start["headers"]), content if raw else json.loads(content) if content else {}
 
 
-def multipart(contents):
-    return (b'--sample\r\nContent-Disposition: form-data; name="files"; filename="probe.bin"\r\n'
-            b'Content-Type: application/octet-stream\r\n\r\n' + contents + b'\r\n--sample--\r\n')
+def multipart(contents, filename="probe.bin"):
+    return (f'--sample\r\nContent-Disposition: form-data; name="files"; filename="{filename}"\r\n'.encode()
+            + b'Content-Type: application/octet-stream\r\n\r\n' + contents + b'\r\n--sample--\r\n')
 
 
 async def api_suite():
@@ -348,14 +349,15 @@ async def background_suite():
         Image.new('RGBA', (48,24), (0, 0, 0, 0)).save(image, format='PNG')
         body = multipart(image.getvalue())
 
-        async def upload():
+        async def upload(payload=body, *, include_batch=False):
             headers = dict(mutation, **{'content-type':'multipart/form-data; boundary=sample',
-                        'content-length':str(len(body)), 'x-file-count':'1', 'idempotency-key':key()})
-            status, _, receipt = await request('POST', scope(owner), headers, body)
+                        'content-length':str(len(payload)), 'x-file-count':'1', 'idempotency-key':key()})
+            status, _, receipt = await request('POST', scope(owner), headers, payload)
             assert status == 202, receipt
             batch = f"{scope(owner)}/{receipt['batch']}"
             job = (await request('GET', batch, auth))[2]['jobs'][0]['id']
-            return f'{PREFIX}/owners/{owner}/jobs/{job}', job
+            path = f'{PREFIX}/owners/{owner}/jobs/{job}'
+            return (path, job, batch) if include_batch else (path, job)
 
         async def state(path, desired):
             async with asyncio.timeout(10):
@@ -370,6 +372,29 @@ async def background_suite():
         async def result_path(job):
             item = await store.call(lambda: store.db.execute("SELECT object_key FROM storage_entries WHERE job=? AND kind='result'", (job,)).fetchone()[0])
             return DATA.data / 'results' / item
+
+        office_path, office_job, office_batch = await upload(
+            multipart(br"{\rtf1\ansi Durable editable Office text.\par Second paragraph.}", "misleading.jpg"),
+            include_batch=True,
+        )
+        office = await state(office_path, "ready")
+        assert office["identification"]["format"] == "rtf"
+        assert {item["destination"] for item in office["identification"]["options"]} == {"doc", "docx", "odt", "pdf"}
+        for edge, options, expected in (("rtf.to.ods", {}, 409), ("rtf.to.odt", {"quality": 90}, 409),
+                                        ("rtf.to.odt", {}, 202)):
+            selection = json.dumps({office_job: {"edge": edge, "options": options}}).encode()
+            status, _, receipt = await request("POST", office_batch + "/schedule",
+                mutation | {"idempotency-key": key(), "content-type": "application/json"}, selection)
+            assert status == expected, receipt
+        completed = await state(office_path, "completed")
+        assert completed["accepted_options"] == {}
+        route = office_path + "/result"
+        code, headers, editable = await request("GET", route, auth, raw=True)
+        assert code == 200 and headers[b"content-type"] == b"application/vnd.oasis.opendocument.text"
+        with zipfile.ZipFile(io.BytesIO(editable)) as package:
+            assert b"Durable editable Office text." in package.read("content.xml")
+            assert b"Second paragraph." in package.read("content.xml")
+        assert (await request("DELETE", route, mutation | {"idempotency-key": key()}))[0] == 204
 
         schedule = mutation | {'x-conversion-edge':'png.to.jpg',
                                'x-conversion-options': json.dumps({'quality': 95, 'background': '#209060'})}

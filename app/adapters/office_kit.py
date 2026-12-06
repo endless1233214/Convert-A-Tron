@@ -10,6 +10,7 @@ LIBRARY = PROGRAM / "libmergedlo.so"
 PTR = C.c_void_p
 STR = C.c_char_p
 DESTROY = C.CFUNCTYPE(None, PTR)
+DOCUMENT_TYPES = {"text": 0, "spreadsheet": 1, "presentation": 2}
 
 
 class KitClass(C.Structure):
@@ -21,7 +22,11 @@ class KitClass(C.Structure):
 
 
 class DocClass(C.Structure):
-    _fields_ = [("size", C.c_size_t), ("destroy", DESTROY), ("save", C.CFUNCTYPE(C.c_int, PTR, STR, STR, STR))]
+
+    _fields_ = [
+        ("size", C.c_size_t), ("destroy", DESTROY), ("save", C.CFUNCTYPE(C.c_int, PTR, STR, STR, STR)),
+        ("document_type", C.CFUNCTYPE(C.c_int, PTR)),
+    ]
 
 
 def vtable(handle: int, interface):
@@ -43,7 +48,7 @@ def failure(kit: KitClass, office: int) -> None:
     raise ValueError("LibreOfficeKit could not convert the file")
 
 
-def export_pdf(source: Path, destination: Path, profile: Path) -> None:
+def export(source: Path, destination: Path, profile: Path, family: str, output: str) -> None:
     # Stable prefix of the distro's LibreOfficeKit C ABI. Not a second engine.
     library = C.CDLL(str(LIBRARY), mode=C.RTLD_GLOBAL)
     hook = library.libreofficekit_hook_2
@@ -57,7 +62,11 @@ def export_pdf(source: Path, destination: Path, profile: Path) -> None:
     if not doc:
         failure(kit, office)
     methods = vtable(doc, DocClass)
-    if not methods.save(doc, destination.as_uri().encode(), b"pdf", None):
+    if methods.document_type(doc) != DOCUMENT_TYPES[family]:
+        raise ValueError("LibreOfficeKit loaded a different document family")
+    # Kit resolves this explicit extension through the loaded family's fixed
+    # export map. Its load ABI uses content detection for the canonical path.
+    if not methods.save(doc, destination.as_uri().encode(), output.encode("ascii"), None):
         failure(kit, office)
     # This API is called only from a single-job worker. Keep the engine alive
-    # through PDF validation and let the OS release the native handles at exit.
+    # through output validation and let the OS release the native handles at exit.

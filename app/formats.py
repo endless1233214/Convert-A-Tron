@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .image_formats import ADVANCED_IMAGES
+from .office_formats import OFFICE_FORMATS
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,7 @@ OUTPUT_LABELS = {
     "webm": "WebM",
     "avi": "AVI",
     "pdf": "PDF",
+    **{kind: kind.upper() for kind in OFFICE_FORMATS},
 }
 
 IMAGE_OUTPUTS = (
@@ -103,21 +105,6 @@ def _media(
             output for output in AUDIO_OUTPUTS + (VIDEO_OUTPUTS if category == "Video" else ())
             if output != slug
         ),
-    )
-
-
-def _office(
-    slug: str,
-    label: str,
-    description: str,
-) -> FormatSpec:
-    return FormatSpec(
-        slug=slug,
-        label=label,
-        category="Documents",
-        description=description,
-        extensions=(slug,),
-        outputs=("pdf",),
     )
 
 
@@ -233,41 +220,15 @@ FORMAT_SPECS = (
         "Convert an AVI video or extract its audio.",
     ),
 
-    _office(
-        "doc",
-        "DOC",
-        "Convert a legacy Microsoft Word document to PDF.",
-    ),
-    _office(
-        "docx",
-        "DOCX",
-        "Convert a Microsoft Word document to PDF.",
-    ),
-    _office(
-        "odt",
-        "ODT",
-        "Convert an OpenDocument text file to PDF.",
-    ),
-    _office(
-        "ppt",
-        "PPT",
-        "Convert a legacy PowerPoint presentation to PDF.",
-    ),
-    _office(
-        "pptx",
-        "PPTX",
-        "Convert a PowerPoint presentation to PDF.",
-    ),
-    _office(
-        "xls",
-        "XLS",
-        "Convert a legacy Excel spreadsheet to PDF.",
-    ),
-    _office(
-        "xlsx",
-        "XLSX",
-        "Convert an Excel spreadsheet to PDF.",
-    ),
+    *(FormatSpec(
+        slug=kind,
+        label=kind.upper(),
+        category="Documents",
+        description=f"Convert {spec.description} files to another editable format or PDF.",
+        extensions=(kind,),
+        outputs=("pdf", *(other for other, target in OFFICE_FORMATS.items()
+                          if other != kind and spec.family == target.family)),
+    ) for kind, spec in OFFICE_FORMATS.items()),
 )
 
 
