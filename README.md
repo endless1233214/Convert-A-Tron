@@ -15,7 +15,7 @@ A privacy-focused file converter for Docker, Dockge, and NAS platforms. Drop in 
 | PPT, PPTX, ODP | Other presentation formats in this group, PDF |
 | PDF | Merge PDFs in selection order or render pages to a PNG ZIP |
 
-The app also offers image metadata removal. Image tools use the first frame or page of animated and multi-page inputs. Video outputs retain the first video stream and, when present, the first audio stream. Audio extraction requires an audio stream. Transcoding, Office conversion, and image conversion can change fidelity or discard content. Exact implemented choices and aliases are exposed at `/api/capabilities`. The qualification workflow records which operations passed for each candidate.
+The app also offers image metadata removal. Single-image conversions default to the first frame or page. Selected routes support explicit frame selection or sequence preservation. Video outputs retain the first video stream and, when present, the first audio stream. Audio extraction requires an audio stream. Transcoding, Office conversion, and image conversion can change fidelity or discard content. Exact implemented choices and aliases are exposed at `/api/capabilities`. The qualification workflow records which operations passed for each candidate.
 
 ## Run locally or on a private server
 
