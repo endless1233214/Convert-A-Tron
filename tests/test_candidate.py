@@ -207,6 +207,10 @@ def test_oversized_upload_and_job_cleanup(fixtures):
 
 def test_worker_egress_from_server_with_inbound_http(fixtures):
     marker = f"{FIXTURES}/egress-requests"
+    picture = io.BytesIO()
+    Image.new("RGB", (19, 23), "magenta").save(picture, "PNG")
+    save("linked-picture-canary.png", picture.getvalue())
+    local_canary = f"{FIXTURES}/linked-picture-canary.png"
     server_code = """
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -217,10 +221,10 @@ class Probe(BaseHTTPRequestHandler):
             f.write(self.path + "\\n")
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(b"local egress probe")
+        self.wfile.write(Path(sys.argv[2]).read_bytes())
 HTTPServer(("127.0.0.1", 18081), Probe).serve_forever()
 """
-    probe = subprocess.Popen(["docker", "exec", "-i", CONTAINER, "python", "-c", server_code, marker],
+    probe = subprocess.Popen(["docker", "exec", "-i", CONTAINER, "python", "-c", server_code, marker, local_canary],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     target = "http://127.0.0.1:18081"
     try:
@@ -238,12 +242,27 @@ HTTPServer(("127.0.0.1", 18081), Probe).serve_forever()
                'configure_worker(Path("/tmp/qualification-fixtures")); '
                'assert subprocess.run([sys.executable, "-c", sys.argv[1]], capture_output=True).returncode != 0',
                f'import urllib.request; urllib.request.urlopen("{target}/child", timeout=1)')
-        linked = office_seed("odt", extra=(
-            '<text:p><draw:frame svg:width="1cm" svg:height="1cm">'
-            f'<draw:image xlink:href="{target}/document" xlink:type="simple"/>'
-            '</draw:frame></text:p>'
-        ))
-        assert TEXT in PdfReader(io.BytesIO(convert("linked.odt", linked, "pdf"))).pages[0].extract_text()
+        def document(*, target=None):
+            source = io.BytesIO(office_seed("odt"))
+            rewritten = io.BytesIO()
+            with zipfile.ZipFile(source) as before, zipfile.ZipFile(rewritten, "w") as after:
+                for part in before.infolist():
+                    raw = before.read(part)
+                    if part.filename == "Pictures/sample.png":
+                        raw = picture.getvalue()
+                    if part.filename == "content.xml" and target is not None:
+                        raw = raw.replace(b"Pictures/sample.png", target.encode())
+                    after.writestr(part, raw)
+            return rewritten.getvalue()
+
+        def pdf_images(source):
+            pdf = PdfReader(io.BytesIO(convert("linked.odt", source, "pdf")))
+            assert TEXT in pdf.pages[0].extract_text()
+            return [image.image.size for page in pdf.pages for image in page.images]
+
+        assert (19, 23) in pdf_images(document())
+        assert (19, 23) not in pdf_images(document(target=f"{target}/document"))
+        assert (19, 23) not in pdf_images(document(target=f"file://{local_canary}"))
         playlist = f"#EXTM3U\n#EXTINF:1,\n{target}/media\n".encode()
         response = httpx.post(f"{BASE_URL}/api/convert", files={"file": ("fixture.mp4", playlist)},
                               data={"output_format": "webm"}, timeout=30)

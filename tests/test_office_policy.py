@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import io
+import struct
 import zipfile
 
 import pytest
 
 from app.adapters.identification import identify
-from app.adapters.office_policy import MAX_DOCUMENT_ELEMENTS, MAX_DOCUMENT_XML
+from app.adapters.office_policy import MAX_DOCUMENT_ELEMENTS, MAX_DOCUMENT_XML, inspect_workbook
 from app.office_formats import OFFICE_FORMATS
 from app.registry import BY_PAIR, options_for
 from office_fixtures import office_seed
@@ -114,3 +115,28 @@ def test_ooxml_declarations_and_external_relationships(tmp_path, kind):
         '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" '
         'Target="https://example.invalid/image.png" TargetMode="External"/></Relationships>')
     assert identify_bytes(tmp_path, rewrite(output.getvalue(), **{"_rels/.rels": external}))["status"] == "unsupported"
+
+
+def biff_book(tokens, extra=b""):
+    def record(kind, payload=b""):
+        return struct.pack("<HH", kind, len(payload)) + payload
+
+    def bof(kind):
+        return record(0x0809, struct.pack("<HH", 0x0600, kind) + bytes(12))
+
+    globals_bof = bof(5)
+    tab = struct.pack("<I", len(globals_bof) + 13 + 4) + b"\x00\x00\x01\x00A"
+    formula = bytes(20) + struct.pack("<H", len(tokens)) + tokens
+    return (globals_bof + record(0x85, tab) + record(0x0A) + bof(0x10)
+            + record(0x06, formula) + extra + record(0x0A))
+
+
+def test_biff8_inspects_declared_worksheet_formula_records():
+    assert inspect_workbook(biff_book(b"\x44\x01\x00\x00\x00\x1e\x02\x00\x05")) == "identified"
+    assert inspect_workbook(biff_book(b"\x41\x22\x00")) == "identified"
+    # An ordinary string formula and a local name need separate qualification.
+    assert inspect_workbook(biff_book(b"\x17\x01\x00X")) == "unsupported"
+    assert inspect_workbook(biff_book(b"\x43\x01\x00\x00\x00")) == "unsupported"
+    assert inspect_workbook(biff_book(b"\x1f\x01")) == "unsupported"
+    assert inspect_workbook(biff_book(b"\x1e\x02\x00", struct.pack("<HH", 0x04BC, 0))) == "unsupported"
+    assert inspect_workbook(biff_book(b"\x1e\x02\x00")[:-1]) == "malformed"
