@@ -41,7 +41,7 @@ def inventory() -> dict:
     for name in PDF_FILTERS.values():
         if not filters.get(name, {}).get("export"):
             raise ValueError(f"Required PDF filter unavailable: {name}")
-    fields = "$" + "{Package}\t$" + "{Version}\n"
+    fields = "${Package}\t${Version}\n"
     packages = dict(line.split("\t", 1) for line in subprocess.check_output(
         ["dpkg-query", "-W", "-f=" + fields], text=True,
     ).splitlines() if line.startswith(PACKAGE_PREFIXES))

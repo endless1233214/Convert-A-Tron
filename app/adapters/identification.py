@@ -23,6 +23,10 @@ MAX_ZIP_DIRECTORY = 2 * config.MIB
 MAX_PACKAGE_TAGS = 256 * 1024
 OFFICE_PARTS = {spec.part: kind for kind, spec in OFFICE_FORMATS.items() if spec.container == "ooxml"}
 ODF_TYPES = {spec.mime.encode(): kind for kind, spec in OFFICE_FORMATS.items() if spec.container == "odf"}
+OOXML_DOCUMENT_RELATIONS = {
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument",
+}
 LEGACY_STREAMS = {"worddocument": "doc", "workbook": "xls", "book": "xls", "powerpoint document": "ppt"}
 ACTIVE_OLE = {"macros", "vba", "_vba_project", "_vba_project_cur", "objectpool", "mbd", "drmcontent",
               "olepres000", "ole10native", "ocxname"}
@@ -140,7 +144,8 @@ def probe_zip(path: Path) -> dict:
                 return result("unsupported", kind, container="zip")
             directory = xml_package(archive, "_rels/.rels")
             targets = [node.get("Target", "").lstrip("/") for node in directory
-                       if node.get("Type", "").endswith("/officeDocument") and node.get("TargetMode", "Internal") == "Internal"]
+                       if node.get("Type") in OOXML_DOCUMENT_RELATIONS
+                       and node.get("TargetMode", "Internal") == "Internal"]
             if directory.tag != "{" + OOXML_RELATIONSHIPS + "Relationships" or targets != [part]:
                 return result("malformed", kind, container="zip")
             roots, _ = inspect_package(archive, odf=False)
@@ -158,6 +163,9 @@ def probe_zip(path: Path) -> dict:
             manifest = xml_package(archive, "META-INF/manifest.xml")
             if any(node.tag == ODF_MANIFEST + "encryption-data" for node in manifest.iter()):
                 return result("encrypted", odf_kind, container="zip")
+            if any(node.get(ODF_MANIFEST + "media-type") == "application/vnd.oasis.opendocument.database"
+                   for node in manifest):
+                return result("unsupported", odf_kind, container="zip")
             mime = [node.get(ODF_MANIFEST + "media-type") for node in manifest
                     if node.tag == ODF_MANIFEST + "file-entry" and node.get(ODF_MANIFEST + "full-path") == "/"]
             if manifest.tag != ODF_MANIFEST + "manifest" or mime != [OFFICE_FORMATS[odf_kind].mime]:
@@ -217,12 +225,12 @@ def probe_ole(path: Path) -> dict:
                 if container.get_size(streams["current user"]) > 4096:
                     return result("unsupported", kind, container="ole")
                 with container.openstream(streams["current user"]) as current_user:
-                    header = current_user.read(12)
-                if len(header) < 12 or header[2:4] != b"\xf6\x0f":
+                    header = current_user.read(16)
+                if len(header) < 16 or header[2:4] != b"\xf6\x0f":
                     return result("malformed", kind, container="ole")
-                if header[8:12] == b"\xdf\xc4\xd1\xf3":
+                if header[12:16] == b"\xdf\xc4\xd1\xf3":
                     return result("encrypted", kind, container="ole")
-                if header[8:12] != b"\x5f\xc0\x91\xe3":
+                if header[12:16] != b"\x5f\xc0\x91\xe3":
                     return result("unsupported", kind, container="ole")
                 inspect_presentation(content.read())
         return result("identified", kind, container="ole")
@@ -296,6 +304,8 @@ def identify(path: Path) -> dict:
         if office_signature(head, "rtf"):
             inspect_rtf(path)
             return result("identified", "rtf", container="rtf")
+        if head.startswith(b"{\\rtf"):
+            return result("unsupported", "rtf", container="rtf")
         if b"%PDF-" in head[:1024]:
             return probe_pdf(path)
         if match := media_signature(head):

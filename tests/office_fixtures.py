@@ -61,7 +61,8 @@ PRESENTATION = "".join(
 )
 STYLES = {
     "text": ('<style:style style:name="Heading_20_1" style:display-name="Heading 1" '
-             'style:family="paragraph" style:default-outline-level="1"/>'),
+             'style:family="paragraph" style:default-outline-level="1">'
+             '<style:text-properties fo:font-size="18pt" fo:font-weight="bold"/></style:style>'),
     "spreadsheet": (
         '<number:date-style style:name="ISODate"><number:year number:style="long"/><number:text>-</number:text>'
         '<number:month number:style="long"/><number:text>-</number:text>'
@@ -116,15 +117,28 @@ def check_picture(archive: zipfile.ZipFile, image: ET.Element) -> None:
         assert picture.width >= 20 and picture.height >= 10
 
 
-def check_office_content(data: bytes, family: str) -> None:
+def check_office_content(data: bytes, source: str, destination: str) -> None:
     """Inspect the original ODF output or an independent ODF readback."""
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         root = ET.fromstring(archive.read("content.xml"))
+        family = OFFICE_FORMATS[destination].family
+        styles = [root]
+        if "styles.xml" in archive.namelist():
+            styles.append(ET.fromstring(archive.read("styles.xml")))
+        bold = {
+            attribute(style, "style:name") for part in styles for style in part.findall(".//style:style", NS)
+            if (props := style.find("style:text-properties", NS)) is not None
+            and attribute(props, "fo:font-weight") == "bold"
+        }
         body = root.find(f"office:body/office:{family}", NS)
         assert body is not None
         if family == "text":
-            headings = body.findall("text:h", NS)
-            assert any(TEXT in text(h) and attribute(h, "text:outline-level") == "1" for h in headings)
+            heading, = [item for item in body if TEXT == text(item)]
+            if "rtf" not in {source, destination}:
+                assert heading.tag == f"{{{NS['text']}}}h" and attribute(heading, "text:outline-level") == "1"
+            else:
+                assert heading is next(item for item in body if item.tag in {f"{{{NS['text']}}}p", f"{{{NS['text']}}}h"})
+                assert bold.intersection(attribute(node, "text:style-name") for node in heading.iter())
             paragraphs = [text(p) for p in body.findall("text:p", NS)]
             assert f"{UNICODE} in the first paragraph." in paragraphs
             assert "A second paragraph." in paragraphs
@@ -133,22 +147,27 @@ def check_office_content(data: bytes, family: str) -> None:
         elif family == "spreadsheet":
             sheets = body.findall("table:table", NS)
             assert [attribute(sheet, "table:name") for sheet in sheets] == list(SHEETS)
-            cells = sheets[0].findall(".//table:table-cell", NS)
-            assert f"{TEXT} {UNICODE}" in text(cells[0])
-            assert attribute(cells[0], "table:number-columns-spanned") == "2"
-            assert attribute(cells[1], "office:boolean-value") == "true"
-            assert attribute(cells[2], "office:value") == "21"
-            assert attribute(cells[3], "office:value") == "42"
-            assert attribute(cells[3], "table:formula") == "of:=[.A2]*2"
-            assert (attribute(cells[4], "office:value-type"), attribute(cells[4], "office:date-value")) == (
+            first, second = sheets[0].findall(".//table:table-row", NS)[:2]
+            title, covered, flag = list(first)[:3]
+            number, formula, date = list(second)[:3]
+            assert f"{TEXT} {UNICODE}" in text(title)
+            assert covered.tag == f"{{{NS['table']}}}covered-table-cell"
+            assert attribute(title, "table:number-columns-spanned") == "2"
+            # Calc may reimport BIFF's TRUE() as a numeric formula of value 1.
+            if attribute(flag, "office:boolean-value") != "true":
+                assert "xls" in {source, destination}
+                assert (attribute(flag, "office:value"), attribute(flag, "table:formula")) == ("1", "of:=TRUE()")
+            assert (attribute(number, "office:value-type"), attribute(number, "office:value")) == ("float", "21")
+            assert attribute(formula, "office:value") == "42"
+            assert attribute(formula, "table:formula") == "of:=[.A2]*2"
+            assert (attribute(date, "office:value-type"), attribute(date, "office:date-value")) == (
                 "date", "2024-02-29",
             )
-            style_name = attribute(cells[0], "table:style-name")
-            styles = [root, ET.fromstring(archive.read("styles.xml"))] if "styles.xml" in archive.namelist() else [root]
-            assert any(attribute(style, "style:name") == style_name
-                       and (prop := style.find("style:text-properties", NS)) is not None
-                       and attribute(prop, "fo:font-weight") == "bold"
-                       for part in styles for style in part.findall(".//style:style", NS))
+            column = sheets[0].find(".//table:table-column", NS)
+            title_style = attribute(title, "table:style-name") or attribute(column, "table:default-cell-style-name")
+            assert title_style in bold or bold.intersection(
+                attribute(node, "text:style-name") for node in title.iter()
+            )
             assert "Second worksheet" in text(sheets[1])
         else:
             slides = body.findall("draw:page", NS)

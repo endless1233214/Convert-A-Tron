@@ -118,7 +118,7 @@ def test_every_direct_pair(fixtures, edge):
         if output != canonical:
             save(f"readback.{output}", result)
             result = office_convert("readback", output, canonical)
-        check_office_content(result, spec.family)
+        check_office_content(result, edge.source, output)
     else:
         save(f"checked.{output}", result)
         probe = json.loads(docker("ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json",

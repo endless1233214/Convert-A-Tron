@@ -44,6 +44,7 @@ def test_rtf_and_unstructured_text_have_distinct_status(tmp_path):
     assert identify_bytes(tmp_path, br"{\rtf1\ansi Plain \u233? text.}")["format"] == "rtf"
     assert identify_bytes(tmp_path, br"{\rtf1\ansi Missing closing group")["status"] == "malformed"
     assert identify_bytes(tmp_path, br"{\rtf1\ansi {\object placeholder}}")["status"] == "unsupported"
+    assert identify_bytes(tmp_path, br"{\rtf2 Future version}")["status"] == "unsupported"
     assert identify_bytes(tmp_path, b"one,two\nthree,four\n")["status"] == "unknown"
 
 
@@ -62,6 +63,8 @@ def test_encrypted_odf_manifest(tmp_path):
 def test_office_package_rejects_active_parts_and_enforces_xml_bounds(tmp_path):
     for extra_parts in (
         {"Scripts/content.xml": "<root/>"},
+        {"customXml/item1.xml": "<root/>"},
+        {"EmbeddedDatabase.odb": b"placeholder"},
         {"huge.xml": b"<root>" + b" " * MAX_DOCUMENT_XML + b"</root>"},
         {"busy.xml": b"<root>" + b"<x/>" * MAX_DOCUMENT_ELEMENTS + b"</root>"},
         {"custom.xml": b"<!DOCTYPE root><root/>"},

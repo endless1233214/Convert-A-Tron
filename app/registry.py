@@ -135,6 +135,8 @@ def direct_edge(source: str, destination: str) -> Edge:
             behavior, fidelity = "rendering", "Produces a PDF; editable document structure and some layout may be lost."
         else:
             behavior, fidelity = "transformation", "Keeps supported content editable. Layout, formatting and features can change."
+            if "rtf" in {source, destination}:
+                fidelity += " Heading outline levels can be flattened."
     elif destination in AUDIO_OUTPUTS:
         required = ("has_audio",)
         behavior = "extraction" if category == "Video" else "lossy" if destination not in {"wav", "flac"} else "transformation"

@@ -2,7 +2,7 @@
 
 005B starts from exact [draft PR #13](https://github.com/endless1233214/Convert-A-Tron/pull/13) head d8d1f3770efbcdec556c716de5d445f2f71b11de. All seven ZIPs from [run 47575597234](https://github.com/endless1233214/Convert-A-Tron/actions/runs/47575597234) matched their GitHub sizes and hashes on the owner NAS in Convert-A-Tron-artifacts/m005a2-47575597234. The offline OCI build reproduced sha256:a47f81c800fddb03664f8e95d62b705d486614aaa3d8b379e0f21186fe2a720b. The archive's VERIFICATION.md binds candidate and independent reports to the checks.
 
-The candidate adds 24 editable text, spreadsheet and presentation routes and three PDF exports, for 38 recognized inputs and 355 general direct edges. HEIC metadata removal now uses the same encoder limits as direct conversion. The draft records exact source, native evidence, candidate digests and remaining release blockers. [Capability matrix](CAPABILITIES.md) · [Office fidelity, policy, and qualification](005b-office-conversion.md) · [005A-2 evidence](005a-2-image-compatibility.md)
+The candidate adds 24 editable text, spreadsheet and presentation routes and three PDF exports, for 38 recognized inputs and 355 general direct edges. HEIC metadata removal now uses the same encoder limits as direct conversion. Draft PR #14 records exact source, native evidence, candidate digests and remaining release blockers. [Stacked draft](https://github.com/endless1233214/Convert-A-Tron/pull/14) · [Capability matrix](CAPABILITIES.md) · [Office fidelity, policy, and qualification](005b-office-conversion.md) · [005A-2 evidence](005a-2-image-compatibility.md)
 
 Independent ChatGPT and owner review precede release action. The proposed next bounded milestone is 005C for expanded audio and video.
 

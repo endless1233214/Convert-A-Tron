@@ -168,7 +168,7 @@ def exercise_matrix(base: Path, lifetime):
             if edge.destination != target:
                 (source_dir / f"readback.{edge.destination}").write_bytes(raw)
                 raw = office_convert(source_dir, "readback", edge.destination, target)
-            check_office_content(raw, spec.family)
+            check_office_content(raw, edge.source, edge.destination)
     for source, output in SEQUENCE_FIDELITY:
         path = isolated / f"sequence-{source}"
         path.write_bytes(sequence_sample(source))

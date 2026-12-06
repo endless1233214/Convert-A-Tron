@@ -24,15 +24,15 @@ OOXML_TYPES = "{http://schemas.openxmlformats.org/package/2006/content-types}"
 OOXML_RELATIONSHIPS = "http://schemas.openxmlformats.org/package/2006/relationships}"
 XLINK = "http://www.w3.org/1999/xlink}"
 ACTIVE_PARTS = {
-    "activex", "basic", "customui", "embeddings", "externallinks", "objectreplacements", "scripts",
+    "activex", "basic", "customui", "customxml", "embeddings", "externallinks", "objectreplacements", "scripts",
 }
 ACTIVE_TAGS = {
-    "applet", "activexcontrol", "connections", "dde-link", "dde-source", "ddelink", "ddeitems",
+    "applet", "activexcontrol", "connections", "database", "databinding", "dde-link", "dde-source", "ddelink", "ddeitems",
     "event-listener", "event-listeners", "externalbook", "externallink", "externalreference",
     "floating-frame", "form", "frame-set", "object", "object-ole", "olelink", "oleobject", "plugin",
     "script", "scripteventlistener",
 }
-ACTIVE_FIELD = re.compile(r"\b(?:DDE(?:AUTO)?|INCLUDE(?:TEXT|PICTURE)|LINK|IMPORT|DATABASE|MACROBUTTON)\b", re.I)
+ACTIVE_FIELD = re.compile(r"\b(?:ADDIN|CONTROL|DATA|DATABASE|DDE(?:AUTO)?|EMBED|INCLUDE(?:TEXT|PICTURE)?|IMPORT|LINK|MACROBUTTON|PRINT)\b", re.I)
 ACTIVE_FUNCTION = re.compile(r"\b(?:DDE|WEBSERVICE|RTD|CALL|REGISTER(?:\.ID)?|STOCKHISTORY|HYPERLINK)\s*\(", re.I)
 RTF_TOKEN = re.compile(rb"\\([a-zA-Z]+)(-?\d+)? ?|\\'([0-9a-fA-F]{2})|\\(.)|([{}])|[^{}\\]+", re.S)
 RTF_ACTIVE = {
@@ -57,9 +57,9 @@ def internal_package_path(target: str) -> bool:
 
 
 def path_is_active(name: str) -> bool:
-    pieces = name.casefold().split("/")
+    pieces = unquote(name).casefold().split("/")
     return bool(ACTIVE_PARTS.intersection(pieces) or any(
-        part.startswith(("vba", "object ")) or part in {"connections.xml", "script-lb.xml"}
+        part.startswith(("vba", "object ")) or part.endswith(".odb") or part in {"connections.xml", "script-lb.xml"}
         for part in pieces
     ))
 
@@ -225,7 +225,9 @@ def inspect_workbook(data: bytes) -> str:
     first, bof = next(records, (0, b""))
     if first != 0x0809 or not bof.startswith(b"\x00\x06\x05\x00"):
         return "unsupported"  # BIFF8 workbook globals
-    for record, payload in records:
+    for index, (record, payload) in enumerate(records):
+        if index >= MAX_DOCUMENT_ELEMENTS:
+            return "unsupported"
         if record == 0x002F:
             return "encrypted"  # FILEPASS
         if record == 0x0085 and len(payload) >= 6 and payload[5] in {1, 6}:
@@ -242,9 +244,10 @@ def inspect_workbook(data: bytes) -> str:
 WORD_FIELD_TABLES = (16, 17, 18, 19, 48, 57, 59)
 WORD_ACTIVE_TABLES = (24, 85)
 WORD_PASSIVE_FIELDS = {
-    3, 4, 8, 9, 10, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-    25, 26, 27, 28, 29, 30, 31, 32, 37, 44, 49, 50, 52, 53, 54, 57,
-    64, 66, 71, 72, 73, 74, 79, 80, 82, 83, 85,
+    0x02, 0x03, 0x05, 0x07, 0x08, 0x0A, 0x0C, 0x0D,  # References, sequence and indexes
+    0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19,  # Document properties
+    0x1A, 0x1B, 0x1C, 0x1F, 0x20, 0x21, 0x25, 0x41, 0x42, 0x48,  # Counts, dates and pages
+    0x34, 0x35, 0x36, 0x39, 0x40, 0x49, 0x55, 0x5A, 0x5C,  # Numbering, symbols and local metadata
 }
 PPT_ACTIVE_RECORDS = {
     0x0FC3, 0x0FCC, 0x0FCD, 0x0FCE, 0x0FCF, 0x1011,  # OLE objects and storage
@@ -269,6 +272,8 @@ def inspect_word_fields(fib: bytes, table: bytes) -> None:
         if start + length > len(table) or length < 4 or (length - 4) % 6:
             raise ValueError("Invalid Word field table")
         count_fields = (length - 4) // 6
+        if count_fields > MAX_DOCUMENT_ELEMENTS:
+            raise UnsupportedOffice("Word field structure exceeds its limit")
         fields_at = start + (count_fields + 1) * 4
         for offset in range(fields_at, start + length, 2):
             if table[offset] & 0x1F == 0x13 and table[offset + 1] not in WORD_PASSIVE_FIELDS:
