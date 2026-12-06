@@ -1,13 +1,13 @@
 # Capability registry
 
-The registry recognizes 38 input formats, including PDF. The 355 general direct edges comprise 241 image edges, 80 media edges, and 34 Office edges. Office adds 24 editable pairs within three document families and three new PDF exports. PDF-to-PNG ZIP remains a separate edge. Image metadata removal and ordered PDF merge are standalone operations.
+The registry recognizes 46 input formats, including PDF. The 529 general direct edges comprise 241 image edges, 254 media edges, and 34 Office edges. The 005B baseline had 38 input formats and 355 direct edges. Office adds 24 editable pairs within three document families and three new PDF exports. PDF-to-PNG ZIP remains a separate edge. Image metadata removal and ordered PDF merge are standalone operations.
 
 Every stable `source.to.destination` ID describes an implemented route. The `available` field reports whether the installed dependencies expose the required codecs. An input probe further qualifies the available choices for that file. The native `image-routes.json` reports carry the tested route IDs for both execution paths, the source revision and the architecture. Their route lists also appear in the digest-bound regression record. Independent verification refers to the review of those artifacts and the exact OCI manifests. Codec or filename aliases add zero formats or edges.
 
 | Engine | Formats and behavior |
 |---|---|
 | `images.pillow` | Sixteen canonical image formats. Single-frame output is the default. Four routes also accept explicit sequence preservation. |
-| `media.ffmpeg` | MP3, WAV, FLAC, OGG, M4A, AAC, MP4, MKV, MOV, WebM, AVI. Keeps only the selected first tracks; attached covers do not count as video. Audio-only ISO MP4 is identified as M4A; codec/container mismatches can be unsupported even when the extension is familiar. |
+| media.ffmpeg | MP3, WAV, FLAC, Ogg Audio, M4A, AAC, AIFF, AC-3, WMA, MP4, MKV, MOV, WebM, AVI, MPEG Program Stream, MPEG Transport Stream, 3GP, FLV, and ASF/WMV. Keeps the first applicable or selected tracks. The [media matrix](005c-media-conversion.md) lists codecs and options. |
 | `office.libreoffice` | DOC, DOCX, ODT and RTF text documents. XLS, XLSX and ODS spreadsheets. PPT, PPTX and ODP presentations. Each family has direct editable conversions and all ten export PDF. The mandatory sandbox uses the installed LibreOfficeKit library, a private profile and disabled macros. [Office fidelity and security](005b-office-conversion.md) |
 | `pdf.pypdf`, `pdf.poppler` | PDF pages can be merged or rasterized. Encrypted PDFs are not accepted. Rasterization loses searchable text and interactive features. |
 
@@ -38,4 +38,4 @@ The image adapter decodes the source using its matched Pillow plugin and passes 
 | PPM | Reads text/binary PPM. Writes binary 8-bit-per-channel RGB after compositing alpha. |
 | QOI | QOI decoder and encoder. Lossless 8-bit RGB/RGBA output. |
 
-The four sequence choices are GIF to WebP, APNG to WebP, WebP to APNG, and TIFF to TIFF. APNG uses the PNG format ID and a `.png` result. The TIFF-to-TIFF edge is included in the 355 total and serves both page extraction and preservation. See [image fidelity and qualification](005a-2-image-compatibility.md) for resource limits, variant exclusions, and release evidence.
+The four sequence choices are GIF to WebP, APNG to WebP, WebP to APNG, and TIFF to TIFF. APNG uses the PNG format ID and a `.png` result. The TIFF-to-TIFF edge is included in the 529 total and serves both page extraction and preservation. See [image fidelity and qualification](005a-2-image-compatibility.md) for resource limits, variant exclusions, and release evidence.

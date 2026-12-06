@@ -90,6 +90,9 @@ jobs:
         run: |
           docker run -i --rm --pull never --network none --entrypoint python "convert-a-tron:qualified-$ARCH" \
             - < scripts/check_ffmpeg_runtime.py > evidence/ffmpeg-runtime.json
+          docker run -i --rm --pull never --network none -e CANDIDATE_REVISION="$(git rev-parse HEAD)" \
+            --entrypoint python "convert-a-tron:qualified-$ARCH" - \
+            < scripts/media_inventory.py > evidence/media-inventory.json
 
       - name: Set up Trivy
         uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
@@ -159,7 +162,7 @@ jobs:
             -c 'import json; from importlib.metadata import distributions; print(json.dumps(sorted([{"name": d.metadata["Name"], "version": d.version} for d in distributions()], key=lambda d: d["name"].lower())))' \
             > evidence/installed-python.json
           python -m pytest -q | tee evidence/regression.txt
-          sha256sum evidence/office-inventory.json | tee -a evidence/regression.txt
+          sha256sum evidence/office-inventory.json evidence/media-inventory.json | tee -a evidence/regression.txt
           docker compose -f docker-compose.yml config --quiet
           docker compose -f compose.dockge.yml config --quiet
           IMAGE_LEGACY_JUNIT="$RUNNER_TEMP/legacy-routes.xml" sh scripts/test_candidate.sh "convert-a-tron:qualified-$ARCH" | tee -a evidence/regression.txt
@@ -337,7 +340,8 @@ jobs:
         (github.head_ref == 'codex/milestone-004b-5-final-qualification' ||
          github.head_ref == 'codex/milestone-005a-advanced-image-conversion' ||
          github.head_ref == 'codex/milestone-005a-2-image-compatibility' ||
-         github.head_ref == 'codex/milestone-005b-office')) ||
+         github.head_ref == 'codex/milestone-005b-office' ||
+         github.head_ref == 'codex/milestone-005c')) ||
       (github.event_name == 'workflow_dispatch' && (inputs.qualify_queue || inputs.publish))
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 55

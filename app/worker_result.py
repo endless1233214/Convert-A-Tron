@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 
 from . import config
 from .jobs import Job
+from .adapters.identification import SIGNATURE_BYTES, media_signature
 from .image_formats import advanced_signature, heic_output_signature, tga_header
 from .image_options import MAX_IMAGE_FRAMES
 from .office_formats import OFFICE_FORMATS, office_signature
@@ -88,6 +89,12 @@ def matches_output(head: bytes, kind: str) -> bool:
         "flac": (b"fLaC",), "ogg": (b"OggS",), "mkv": (b"\x1a\x45\xdf\xa3",),
         "webm": (b"\x1a\x45\xdf\xa3",), "zip": (b"PK\x03\x04",), "pdf": (b"%PDF-",),
     }
+    if kind in {"aiff", "ac3", "wma", "asf", "mpeg", "ts", "3gp", "flv"}:
+        try:
+            match = media_signature(head)
+        except ValueError:
+            return False
+        return bool(match and match[0] == ("asf" if kind == "wma" else kind))
     if kind in OFFICE_FORMATS:
         return office_signature(head, kind)
     if kind == "pcx":
@@ -103,7 +110,7 @@ def matches_output(head: bytes, kind: str) -> bool:
     if kind in {"mp4", "mov", "m4a"}:
         return head[4:8] == b"ftyp"
     if kind in {"wav", "webp", "avi"}:
-        return head.startswith(b"RIFF") and head[8:12] == {"wav": b"WAVE", "webp": b"WEBP", "avi": b"AVI "}[kind]
+        return head.startswith((b"RIFF", b"RF64", b"BW64") if kind == "wav" else b"RIFF") and head[8:12] == {"wav": b"WAVE", "webp": b"WEBP", "avi": b"AVI "}[kind]
     if kind in {"mp3", "aac"}:
         return head.startswith(b"ID3") or (len(head) >= 2 and head[0] == 255 and head[1] & 224 == 224)
     return False
@@ -139,7 +146,7 @@ class Download(StreamingResponse):
 def download(job: Job, kind: str, filename: str, headers: dict[str, str]) -> Download:
     fd, size = checked_fd(job, f"output.{kind}", config.MAX_OUTPUT_MB * config.MIB)
     try:
-        if not matches_output(os.pread(fd, 32, 0), kind):
+        if not matches_output(os.pread(fd, SIGNATURE_BYTES, 0), kind):
             raise HTTPException(503, "Conversion result does not match its output format")
         quoted = quote(filename)
         disposition = f"attachment; filename*=UTF-8''{quoted}" if quoted != filename else f'attachment; filename="{filename}"'

@@ -14,6 +14,7 @@ from .office_policy import (MAX_LEGACY_DOCUMENT, ODF_MANIFEST, ODF_OFFICE, OOXML
                             inspect_word_fields, inspect_workbook)
 
 from .. import config
+from ..media_formats import AUDIO_OUTPUTS, MEDIA
 from ..image_formats import advanced_signature, iso_brands, tga_header
 from ..office_formats import OFFICE_FORMATS, OLE_MAGIC, OOXML_MIME, ZIP_MAGIC, office_signature
 
@@ -236,9 +237,38 @@ def probe_ole(path: Path) -> dict:
         return result("identified", kind, container="ole")
 
 
+ASF_MAGIC = bytes.fromhex("3026b2758e66cf11a6d900aa0062ce6c")
+
+
+def transport_header(head: bytes) -> bool:
+    for stride, offset in ((188, 0), (192, 4), (204, 0)):
+        if len(head) >= offset + 3 * stride and all(
+            head[index] == 0x47 and head[index + 3] & 0x30
+            for index in range(offset, offset + 3 * stride, stride)
+        ):
+            return True
+    return False
+
+
 def media_signature(head: bytes) -> tuple[str, str] | None:
-    if head.startswith(b"RIFF"):
+    if head.startswith((b"RIFF", b"RF64", b"BW64")):
         return {b"AVI ": ("avi", "avi"), b"WAVE": ("wav", "wav")}.get(head[8:12])
+    if head.startswith(b"FORM") and head[8:12] in {b"AIFF", b"AIFC"}:
+        return "aiff", "aiff"
+    if head.startswith(ASF_MAGIC):
+        if len(head) < 30 or head[28:30] != b"\x01\x02":
+            raise ValueError("Incomplete ASF header")
+        return "asf", "asf"
+    if head.startswith(b"FLV\x01") and len(head) >= 13 and int.from_bytes(head[5:9], "big") >= 9:
+        return "flv", "flv"
+    if head.startswith(b"\x00\x00\x01\xba") and len(head) >= 12 and (
+        head[4] & 0xC4 == 0x44 or head[4] & 0xF1 == 0x21
+    ):
+        return "mpeg", "mpeg"
+    if transport_header(head):
+        return "ts", "mpegts"
+    if head.startswith(b"\x0b\x77") and len(head) >= 7 and head[4] >> 6 < 3 and head[5] >> 3 <= 10:
+        return "ac3", "ac3"
     if head.startswith(b"OggS"):
         return "ogg", "ogg"
     if head.startswith(b"fLaC"):
@@ -248,42 +278,60 @@ def media_signature(head: bytes) -> tuple[str, str] | None:
     if len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0:
         return ("mp3", "mp3") if head[1] & 6 else ("aac", "aac")
     if head.startswith(b"\x1a\x45\xdf\xa3"):
-        # Only inspect the bounded EBML header, never arbitrary strings in the tracks.
         from .media import ebml_doc_type
         return (kind, "matroska,webm") if (kind := ebml_doc_type(head)) else None
     if head[4:8] == b"ftyp":
         brands = iso_brands(head)
         if brands & {b"avif", b"avis", b"mif1", b"msf1"}:
             return None
-        return ("mov" if head[8:12] == b"qt  " else "m4a" if head[8:11] == b"M4A" else "mp4"), "mov"
+        brand = head[8:12]
+        if brand.startswith(b"3gp"):
+            return "3gp", "mov"
+        if brand.startswith(b"3g2"):
+            return None
+        return ("mov" if brand == b"qt  " else "m4a" if brand[:3] == b"M4A" else "mp4"), "mov"
     return None
 
 
-def probe_media(path: Path, kind: str, demuxers: str) -> dict:
+def media_probe(path: Path, demuxers: str) -> dict:
     if not shutil.which("ffprobe"):
-        return result("unavailable")
+        raise FileNotFoundError("ffprobe")
+    entries = ("stream=index,codec_type,codec_name,sample_fmt,sample_rate,channels,bits_per_sample,bits_per_raw_sample,"
+               "width,height,pix_fmt,sample_aspect_ratio,r_frame_rate,avg_frame_rate,color_transfer:"
+               "stream_disposition=attached_pic:stream_side_data=rotation,side_data_type:format=format_name,duration")
     command = ["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
                "-format_whitelist", demuxers, "-max_streams", "32", "-max_alloc", str(128 * config.MIB),
                "-probesize", str(2 * config.MIB), "-analyzeduration", "2000000",
-               "-show_entries", "stream=codec_type,codec_name:stream_disposition=attached_pic:format=format_name",
-               "-of", "json", str(path)]
+               "-show_entries", entries, "-of", "json", str(path)]
     output = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
     if len(output.stdout) > 64 * 1024:
         raise ValueError("Probe result exceeds its limit")
-    probe = json.loads(output.stdout)
-    streams = probe.get("streams", [])
-    audio = [row["codec_name"] for row in streams if row.get("codec_type") == "audio" and "codec_name" in row]
-    video = [row["codec_name"] for row in streams if row.get("codec_type") == "video" and "codec_name" in row
-             and not row.get("disposition", {}).get("attached_pic")]
+    return json.loads(output.stdout)
+
+
+def media_tracks(probe: dict, kind: str) -> list[dict]:
+    return [row for row in probe.get("streams", []) if row.get("codec_type") == kind
+            and "codec_name" in row and not row.get("disposition", {}).get("attached_pic")]
+
+
+def probe_media(path: Path, kind: str, demuxers: str, *, probe: dict | None = None) -> dict:
+    try:
+        if probe is None:
+            probe = media_probe(path, demuxers)
+    except FileNotFoundError:
+        return result("unavailable")
+    audio = [row["codec_name"] for row in media_tracks(probe, "audio")]
+    video = [row["codec_name"] for row in media_tracks(probe, "video")]
+    actual = probe.get("format", {}).get("format_name", "").split(",")
+    if not set(actual).intersection(demuxers.split(",")):
+        return result("malformed", kind if kind in MEDIA else None)
     if kind == "tagged-audio":
-        kind = probe.get("format", {}).get("format_name")
+        kind = actual[0]
         if kind not in {"mp3", "aac", "flac"}:
             return result("unsupported")
-    if kind == "mp4" and audio and not video:
-        kind = "m4a"
-    if not audio and not video:
-        return result("unsupported", kind)
-    if kind in {"mp3", "aac", "flac", "wav", "ogg", "m4a"} and video:
+    if audio and not video:
+        kind = {"mp4": "m4a", "asf": "wma"}.get(kind, kind)
+    if not audio and not video or kind in AUDIO_OUTPUTS and video:
         return result("unsupported", kind)
     return result("identified", kind, container=demuxers.split(",")[0], has_audio=bool(audio), has_video=bool(video),
                   audio_codecs=audio, video_codecs=video)

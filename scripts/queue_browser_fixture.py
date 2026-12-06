@@ -18,12 +18,12 @@ def image_file(name, fmt, color):
     return {'name': name, 'mimeType': 'application/octet-stream', 'buffer': data.getvalue()}
 
 
-def audio_file():
+def audio_file(name='tone.wav'):
     data = io.BytesIO()
     with wave.open(data, 'wb') as wav:
         wav.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
         wav.writeframes(bytes(16000))
-    return {'name': 'tone.wav', 'mimeType': 'audio/wav', 'buffer': data.getvalue()}
+    return {'name': name, 'mimeType': 'audio/wav', 'buffer': data.getvalue()}
 
 
 def long_video(image):
@@ -259,6 +259,26 @@ def exercise_browser(image, origin, restart, proxy, engine):
         assert outsider.evaluate('localStorage.length + sessionStorage.length') == 0
         outsider.set_viewport_size({'width': 390, 'height': 840})
         assert outsider.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        # Give the additional media check its own owner after the mixed-batch quota assertions.
+        page = browser.new_context(ignore_https_errors=True, accept_downloads=True).new_page()
+        page.on('pageerror', lambda error: javascript_errors.append(str(error)))
+        page.goto(origin)
+        upload([audio_file('opus-source.wav')])
+        state('opus-source.wav', 'Choose an output', page)
+        opus = row('opus-source.wav', page)
+        opus.get_by_label('Output for opus-source.wav').select_option('wav.to.ogg')
+        opus.get_by_label('Audio codec', exact=True).select_option('opus')
+        opus.get_by_label('Audio bitrate (kbps)').select_option('64')
+        opus.get_by_label('Audio channels').select_option('2')
+        page.get_by_role('button', name='Convert selected files').click()
+        state('opus-source.wav', 'Ready to download', page)
+        page.reload()
+        state('opus-source.wav', 'Ready to download', page)
+        expect(opus).to_contain_text('Audio codec Opus')
+        expect(opus).to_contain_text('Audio bitrate (kbps) 64')
+        expect(opus).to_contain_text('Audio channels 2')
+        download('opus-source.wav', b'OggS')
+
         assert not javascript_errors, javascript_errors
         browser.close()
 

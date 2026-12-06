@@ -9,11 +9,16 @@ const imageOptions = {
   strip_metadata: {label: "Strip metadata and color profile", type: "checkbox"},
 };
 
-function showImageSettings(form, edge, frames) {
+function showSettings(form, edge, frames, showTracks = false) {
   const details = form.querySelector("[data-image-settings]");
   if (!details) return;
   const fields = details.querySelector("div");
   fields.replaceChildren();
+  if (edge?.media_settings) {
+    renderMediaSettings(fields, edge, {}, {showTracks});
+    details.hidden = !fields.children.length;
+    return;
+  }
   for (const name of edge?.options ?? []) {
     if (!imageOptions[name] || (name === "frame" && frames === 1)) continue;
     const {label, ...attributes} = imageOptions[name];
@@ -45,7 +50,7 @@ function showImageSettings(form, edge, frames) {
 
 function settingsFor(form, edge) {
   const options = {};
-  for (const input of form.querySelectorAll("[data-image-settings] input")) {
+  for (const input of form.querySelectorAll("[data-image-settings] input, [data-image-settings] select")) {
     if (input.disabled) continue;
     if (!edge.options.includes(input.name)) {
       if (input.name === "preserve_sequence" && input.checked) {
@@ -53,11 +58,14 @@ function settingsFor(form, edge) {
       }
       continue;
     }
-    if (!input.reportValidity()) throw new Error("Check the selected image options.");
+    if (!input.reportValidity()) throw new Error("Check the selected conversion options.");
     if (input.type === "checkbox") {
       if (input.checked) options[input.name] = true;
     } else if (input.value) {
-      options[input.name] = input.type === "number" ? input.valueAsNumber : input.value;
+      const controls = edge.media_audio_settings?.[options.audio_codec] || edge.media_settings;
+      const entries = controls?.[input.name]?.choices;
+      options[input.name] = entries ? entries.find(value => String(value) === input.value) :
+        input.type === "number" ? input.valueAsNumber : input.value;
     }
   }
   return Object.keys(options).length ? {options: JSON.stringify(options)} : {};
@@ -106,7 +114,7 @@ document.querySelectorAll("form[data-endpoint]").forEach((form) => {
         const edge = edges.find(item => item.source === form.dataset.source && item.destination === output.value);
         fidelity.textContent = edge?.fidelity || "";
         fidelity.hidden = !edge;
-        showImageSettings(form, edge);
+        showSettings(form, edge);
       };
       output.addEventListener("change", update);
       update();
@@ -191,7 +199,7 @@ if (universal) {
   const showFidelity = () => {
     const edge = lease?.options[select.selectedIndex];
     fidelity.textContent = edge?.fidelity || "";
-    showImageSettings(universal, edge, lease?.characteristics.frames);
+    showSettings(universal, edge, lease?.characteristics.frames, true);
   };
   const cancel = async () => {
     downloads.get(universal)?.remove();

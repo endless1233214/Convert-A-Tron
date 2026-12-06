@@ -20,7 +20,7 @@ from pathlib import Path
 from threading import Event
 
 from . import config
-from .image_options import parse_options, validate_options
+from .image_options import parse_options
 from .registry import EDGES_BY_ID, name_hint, options_for, public_edge
 
 from .queue_storage import DB_PAGES, MIB, PAGE_SIZE, QueueMounts, fs_bytes, sync_directory, verify_input
@@ -587,7 +587,7 @@ class QueueStore:
     def validated_options(self, row, edge, options: dict) -> dict:
         detected = json.loads(row['detected']) if row['detected'] else {}
         try:
-            return validate_options(edge.options, options, detected.get('characteristics', {}))
+            return edge.validate_options(options, detected.get('characteristics', {}))
         except ValueError as exc:
             raise QueueError(422, str(exc)) from None
 

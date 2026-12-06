@@ -47,4 +47,6 @@ See [Architecture](ARCHITECTURE.md) for the design boundaries and capability sta
 
 005B adds editable Office conversion within text, spreadsheet and presentation families and qualifies their PDF exports. [Office coverage and release review](005b-office-conversion.md)
 
-005C should expand audio and video in a bounded set of well-supported codec and container combinations. Use direct routes, exercise actual stream and duration fidelity on both native platforms, and review decoder dependencies and licensing before broader release.
+005C expands the native FFmpeg container matrix, lossless audio precision, video encoder choices and bounded track selection. A follow-up can qualify stream copy for specifically selected codec and container pairs, including packet integrity and time-base handling. [Media matrix and qualification](005c-media-conversion.md)
+
+005D evaluates bounded archive and structured-data operations. The scope will cover archive member paths, expansion limits, structured-data schema and parser behavior, and the distinction between extraction, repackaging and conversion.

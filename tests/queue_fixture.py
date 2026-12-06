@@ -385,6 +385,92 @@ async def office_batch_suite():
         print("PASS Office batch scheduling, accepted options and editable result integrity")
 
 
+async def media_batch_suite():
+    import wave
+
+    configure_transport()
+    async with app.router.lifespan_context(app):
+        runner = app.state.queue_runner
+        runner.stopping = True
+        store = app.state.queue
+        status, headers, created = await request("POST", PREFIX + "/sessions", MUTATE)
+        assert status == 201, created
+        owner = created["owner"]
+        auth = {"cookie": headers[b"set-cookie"].decode().partition(";")[0]}
+        mutation = auth | MUTATE
+        source = io.BytesIO()
+        with wave.open(source, "wb") as audio:
+            audio.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            audio.writeframes(bytes(8192))
+        async def upload_job(raw, name):
+            upload = multipart(raw, name)
+            intake = mutation | {"content-type": "multipart/form-data; boundary=sample",
+                                 "content-length": str(len(upload)), "x-file-count": "1", "idempotency-key": key()}
+            accepted, _, receipt = await request("POST", scope(owner), intake, upload)
+            assert accepted == 202, receipt
+            batch = f"{scope(owner)}/{receipt['batch']}"
+            job = (await request("GET", batch, auth))[2]["jobs"][0]["id"]
+            return batch, job, f"{PREFIX}/owners/{owner}/jobs/{job}"
+
+        batch, job, path = await upload_job(source.getvalue(), "audio.unspecified")
+
+        async def execute(claim):
+            runner.stopping = False
+            try:
+                await runner.execute(claim)
+            finally:
+                runner.stopping = True
+
+        claim = await store.call(store.claim)
+        assert claim["id"] == job and claim["kind"] == "probe"
+        await execute(claim)
+        ready = await wait_state(path, auth, "ready")
+        edge = next(item for item in ready["identification"]["options"] if item["destination"] == "ogg")
+        assert edge["media_settings"]["audio_codec"]["choices"] == ["vorbis", "opus"]
+        settings = {"audio_codec": "opus", "audio_kbps": 64, "channels": 2}
+        selection = {job: {"edge": edge["id"], "options": settings}}
+        for choices, expected in ((selection, 202), ({job: {"edge": edge["id"], "options": {"audio_codec": "vorbis"}}}, 409)):
+            status, _, receipt = await request("POST", batch + "/schedule",
+                mutation | {"idempotency-key": key(), "content-type": "application/json"},
+                json.dumps(choices).encode())
+            assert status == expected, receipt
+        snapshot = (await request("GET", batch, auth))[2]["jobs"][0]
+        assert snapshot["accepted_options"] == settings
+        attempt = await store.call(store.claim)
+        assert json.loads(attempt["raw_options"]) == settings
+        await runner.settle(attempt, interrupted=True)
+        assert (await request("POST", path + "/retry", mutation | {
+            "idempotency-key": key(), "x-conversion-options": '{"channels":1}'}))[0] == 400
+        assert (await request("POST", path + "/retry", mutation | {"idempotency-key": key()}))[0] == 202
+
+        retried = await store.call(store.claim)
+        assert retried["raw_options"] == attempt["raw_options"]
+        await execute(retried)
+        complete = await wait_state(path, auth, "completed")
+        assert complete["accepted_options"] == settings
+        status, headers, output = await request("GET", path + "/result", auth, raw=True)
+        assert status == 200 and headers[b"content-type"] == b"application/octet-stream"
+        assert output.startswith(b"OggS") and b"OpusHead" in output[:256]
+        assert (await request("DELETE", path + "/result", mutation | {"idempotency-key": key()}))[0] == 204
+        with_video = subprocess.check_output([
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=64x48:r=25:d=1",
+            "-c:v", "libx264", "-threads", "1", "-f", "matroska", "pipe:1",
+        ], timeout=10)
+        batch, job, path = await upload_job(with_video, "video.unspecified")
+        await execute(await store.call(store.claim))
+        await wait_state(path, auth, "ready")
+        status, _, response = await request("POST", batch + "/schedule",
+            mutation | {"idempotency-key": key(), "content-type": "application/json"},
+            json.dumps({job: "mkv.to.ts"}).encode())
+        assert status == 202, response
+        await execute(await store.call(store.claim))
+        await wait_state(path, auth, "completed")
+        status, _, output = await request("GET", path + "/result", auth, raw=True)
+        assert status == 200 and output[:1] == output[188:189] == output[376:377] == b"\x47"
+        assert (await request("DELETE", path + "/result", mutation | {"idempotency-key": key()}))[0] == 204
+        print("PASS durable media settings, immutable scheduling, authorized retry, Opus and TS results")
+
+
 async def background_suite():
     from PIL import Image
 
@@ -1050,6 +1136,9 @@ if __name__ == "__main__":
         elif sys.argv[1] == 'office-batch':
             require_container_foreground()
             asyncio.run(office_batch_suite())
+        elif sys.argv[1] == 'media-batch':
+            require_container_foreground()
+            asyncio.run(media_batch_suite())
         elif sys.argv[1] == 'background':
             require_container_foreground()
             asyncio.run(background_suite())

@@ -13,6 +13,7 @@ from pypdf import PdfWriter
 from app import config, main, uploads
 from app.adapters.identification import MAX_ZIP_ENTRIES, identify
 from app.formats import FORMAT_SPECS
+from app.media_formats import MEDIA
 from app.image_formats import ADVANCED_IMAGES
 from app.registry import DIRECT_EDGES, available_outputs, options_for
 from app.staged import owner_cookie
@@ -56,12 +57,17 @@ def test_graph_preserves_baseline_and_covers_distinct_image_pairs():
     actual = {(edge.source, edge.destination) for edge in DIRECT_EDGES}
     assert len(image_ids) == 16 and len(baseline) == 54
     assert baseline <= actual
-    assert sum(source not in image_ids for source, _ in actual) == 114
+    assert sum(source not in image_ids and source not in MEDIA for source, _ in actual) == 34
+    legacy_audio = {"aac", "flac", "m4a", "mp3", "ogg", "wav"}
+    legacy_video = {"avi", "mkv", "mov", "mp4", "webm"}
+    assert {(source, target) for source in legacy_audio for target in legacy_audio - {source}} <= actual
+    assert {(source, target) for source in legacy_video for target in (legacy_video | legacy_audio) - {source}} <= actual
+    assert sum(source in MEDIA for source, _ in actual) == 254
     assert actual == {(spec.slug, output) for spec in FORMAT_SPECS for output in spec.outputs}
     assert {(source, output) for source, output in actual if source in image_ids} == {
         (source, output) for source in image_ids for output in image_ids if source != output or source == "tiff"
     }
-    assert len({edge.id for edge in DIRECT_EDGES}) == len(DIRECT_EDGES) == 355
+    assert len({edge.id for edge in DIRECT_EDGES}) == len(DIRECT_EDGES) == 529
     assert all(edge.fidelity for edge in DIRECT_EDGES)
 
 

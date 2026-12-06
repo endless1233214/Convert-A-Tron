@@ -5,8 +5,8 @@ import json
 from pathlib import Path
 
 from . import config
-from .adapters.identification import identify
-from .image_options import validate_options
+from .adapters.identification import identify, media_probe
+from .media_formats import MEDIA
 from .registry import BY_PAIR, ENGINES, STANDALONE_ENGINES
 
 
@@ -31,19 +31,20 @@ def run_operation(operation: str, job: Path, extension: str, output: str, *, ret
         characteristics = same_content(source, extension)
         if edge is None or edge.operation != operation or not edge.usable(characteristics):
             raise ValueError("Unsupported conversion")
-        options = validate_options(edge.options, options or {}, characteristics)
+        options = edge.validate_options(options or {}, characteristics)
         adapter = ENGINES[edge.engine].load()
-        if retained is not None and edge.engine == "media.ffmpeg":
-            adapter.convert(source, destination, extension, output, report_progress=True)
-        elif edge.engine == "images.pillow":
+        if edge.engine == "media.ffmpeg":
+            probe = media_probe(source, MEDIA[extension].demuxer)
+            adapter.convert(source, destination, extension, output, options=options,
+                            probe=probe, report_progress=retained is not None)
+            return
+        if edge.engine == "images.pillow":
             adapter.convert(source, destination, extension, output, options=options)
         else:
             adapter.convert(source, destination, extension, output)
         features = same_content(destination, output)
         if edge.engine == "office.libreoffice" and features.get("linked_media"):
             raise ValueError("Office output contains linked media")
-        if edge.engine == "media.ffmpeg" and not all(features.get(key) is True for key in edge.requires):
-            raise ValueError("Output does not contain the expected tracks")
     elif operation in STANDALONE_ENGINES:
         engine = ENGINES[STANDALONE_ENGINES[operation]]
         if not engine.available:

@@ -14,7 +14,7 @@ from starlette.responses import Response, StreamingResponse
 
 from .queue_storage import assert_regular
 from .queue_store import QueueError
-from .worker_result import CHUNK_BYTES, download_mime, matches_output
+from .worker_result import CHUNK_BYTES, SIGNATURE_BYTES, download_mime, matches_output
 
 IDLE_SECONDS = 15
 logger = logging.getLogger(__name__)
@@ -28,7 +28,7 @@ def open_result(path: Path, size: int, digest: str, format_id: str):
     fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         before = assert_regular(fd, size)
-        if not matches_output(os.pread(fd, 32, 0), format_id):
+        if not matches_output(os.pread(fd, SIGNATURE_BYTES, 0), format_id):
             raise ValueError('Unexpected retained format')
         with os.fdopen(os.dup(fd), 'rb') as stream:
             fingerprint = hashlib.file_digest(stream, 'sha256').hexdigest()

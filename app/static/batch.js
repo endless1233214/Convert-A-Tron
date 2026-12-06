@@ -481,7 +481,14 @@ function createRow(job, options) {
         fidelity.textContent = (selection?.options.preserve_sequence ? edge.sequence_fidelity : edge?.fidelity) || "";
       };
       showFidelity();
-      renderImageOptions(fields, job, edge, selection?.options, showFidelity);
+      if (edge?.media_settings) {
+        fields.replaceChildren(element("legend", "Conversion settings"));
+        renderMediaSettings(fields, edge, selection.options);
+        fields.hidden = fields.children.length <= 1;
+        showFidelity();
+      } else {
+        renderImageOptions(fields, job, edge, selection?.options, showFidelity);
+      }
     };
     input.addEventListener("change", () => {
       if (input.value) selections.set(job.id, {edge: input.value, options: {}});
@@ -496,7 +503,7 @@ function createRow(job, options) {
     const edge = options.find(edge => edge.id === job.edge);
     const accepted = job.accepted_options || {};
     const fidelity = accepted.preserve_sequence ? edge?.sequence_fidelity : edge?.fidelity;
-    const labels = describeOptions(job, accepted);
+    const labels = describeOptions(job, accepted, edge);
     node.append(element("p", "Output · " + outputLabel(job.output) + (fidelity ? " · " + fidelity : "")));
     if (labels.length) node.append(element("p", "Accepted settings · " + labels.join(" · ")));
   }
@@ -535,7 +542,12 @@ function frameWords(job) {
   return job.identification?.format === "tiff" ? ["Page", "pages"] : ["Frame", "frames"];
 }
 
-function describeOptions(job, options) {
+function describeOptions(job, options, edge) {
+  if (edge?.media_settings) {
+    const controls = edge.media_audio_settings?.[options.audio_codec] || edge.media_settings;
+    return Object.entries(options).map(([name, value]) =>
+      (controls[name]?.label || name) + " " + mediaOptionValue(name, value));
+  }
   const [unit, plural] = frameWords(job);
   const descriptions = {
     quality: value => "Quality " + value,

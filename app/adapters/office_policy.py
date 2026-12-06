@@ -4,7 +4,6 @@ from __future__ import annotations
 import posixpath
 import re
 import struct
-from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 from xml.parsers import expat
@@ -207,36 +206,112 @@ def inspect_rtf(path: Path) -> None:
         raise ValueError("Invalid RTF structure")
 
 
-def biff_records(data: bytes) -> Iterator[tuple[int, bytes]]:
-    offset = 0
-    while offset + 4 <= len(data):
-        record, length = struct.unpack_from("<HH", data, offset)
-        offset += 4
-        if offset + length > len(data):
-            raise ValueError("Incomplete BIFF record")
-        yield record, data[offset:offset + length]
-        offset += length
-    if offset != len(data):
-        raise ValueError("Incomplete BIFF header")
+# MS-XLS Formula, Rgce and Ftab. Permit local references, scalar
+# literals, operators and a small set of built-in functions.
+BIFF_SCALARS = {0x1C: 1, 0x1D: 1, 0x1E: 2, 0x1F: 8}
+BIFF_REFERENCES = {0x24: 4, 0x25: 8}
+BIFF_FIXED_FUNCTIONS = {24, 25, 26, 27, 34, 35, 38, 63, 65, 66, 67, 68}
+BIFF_VARIABLE_FUNCTIONS = {4, 5, 6, 7, 8, 9, 36, 37}
+BIFF_UNQUALIFIED_RECORDS = {
+    0x0018,  # Defined names
+    0x0021, 0x0221, 0x0236, 0x04BC,  # Array, table and shared formulas
+    0x01B0, 0x01B1, 0x0879, 0x087A, 0x087B,  # Conditional formula rules
+    0x01B2, 0x01BE,  # Data validation
+    0x0206, 0x0406,  # Pre-BIFF8 formula records
+}
+
+
+def inspect_cell_formula(payload: bytes) -> bool:
+    if len(payload) < 22:
+        raise ValueError("Incomplete BIFF cell formula")
+    length, = struct.unpack_from("<H", payload, 20)
+    if not length or length + 22 != len(payload):
+        return False
+    offset = 22
+    while offset < len(payload):
+        tag = payload[offset]
+        offset += 1
+        if 0x03 <= tag <= 0x16:
+            continue
+        if tag in BIFF_SCALARS:
+            offset += BIFF_SCALARS[tag]
+            continue
+        if 0x20 <= tag <= 0x7F:
+            token = (tag & 0x1F) | 0x20
+            if token in BIFF_REFERENCES:
+                offset += BIFF_REFERENCES[token]
+                continue
+            if token == 0x21 and offset + 2 <= len(payload):
+                function, = struct.unpack_from("<H", payload, offset)
+                if function in BIFF_FIXED_FUNCTIONS:
+                    offset += 2
+                    continue
+            if token == 0x22 and offset + 3 <= len(payload):
+                function, = struct.unpack_from("<H", payload, offset + 1)
+                if function in BIFF_VARIABLE_FUNCTIONS:
+                    offset += 3
+                    continue
+        return False
+    return offset == len(payload)
 
 
 def inspect_workbook(data: bytes) -> str:
-    records = biff_records(data)
-    first, bof = next(records, (0, b""))
-    if first != 0x0809 or not bof.startswith(b"\x00\x06\x05\x00"):
-        return "unsupported"  # BIFF8 workbook globals
-    for index, (record, payload) in enumerate(records):
-        if index >= MAX_DOCUMENT_ELEMENTS:
+    offset = count = 0
+    kind = None
+    sheet_offsets = set()
+    globals_end = 0
+    while offset < len(data):
+        if kind is None and globals_end and not sheet_offsets:
+            # Some OLE Workbook streams end with zero padding.
+            return "malformed" if any(memoryview(data)[offset:]) else "identified"
+        if offset + 4 > len(data):
+            return "malformed"
+        record, length = struct.unpack_from("<HH", data, offset)
+        end = offset + 4 + length
+        if end > len(data):
+            return "malformed"
+        count += 1
+        if count > MAX_DOCUMENT_ELEMENTS:
             return "unsupported"
-        if record == 0x002F:
-            return "encrypted"  # FILEPASS
-        if record == 0x0085 and len(payload) >= 6 and payload[5] in {1, 6}:
-            return "unsupported"  # Excel 4 macro or Visual Basic module
-        if record == 0x01AE and (len(payload) != 4 or payload[2:] != b"\x01\x04"):
-            return "unsupported"  # SUPBOOK can otherwise identify add-ins or external books
-        if record == 0x000A:
-            return "identified"
-    return "malformed"
+        payload = data[offset + 4:end]
+        if kind is None:
+            if record != 0x0809 or len(payload) < 4 or payload[:2] != b"\x00\x06":
+                return "unsupported"
+            kind = int.from_bytes(payload[2:4], "little")
+            if not globals_end:
+                if offset or kind != 5:
+                    return "unsupported"
+            elif kind != 0x10 or offset not in sheet_offsets:
+                return "unsupported"
+            else:
+                sheet_offsets.remove(offset)
+        elif record == 0x0809:
+            return "unsupported"
+        elif record == 0x000A:
+            if length:
+                return "malformed"
+            if kind == 5:
+                if not sheet_offsets or min(sheet_offsets) < end:
+                    return "malformed"
+                globals_end = end
+            kind = None
+        elif record == 0x002F:
+            return "encrypted"
+        elif record == 0x0085:
+            if kind != 5 or len(payload) < 8 or payload[5] != 0:
+                return "unsupported"
+            sheet_offset, = struct.unpack_from("<I", payload)
+            if sheet_offset in sheet_offsets or sheet_offset >= len(data):
+                return "malformed"
+            sheet_offsets.add(sheet_offset)
+        elif record == 0x01AE and (kind != 5 or len(payload) != 4 or payload[2:] != b"\x01\x04"):
+            return "unsupported"
+        elif record in BIFF_UNQUALIFIED_RECORDS:
+            return "unsupported"
+        elif record == 0x0006 and (kind != 0x10 or not inspect_cell_formula(payload)):
+            return "unsupported"
+        offset = end
+    return "identified" if globals_end and kind is None and not sheet_offsets else "malformed"
 
 
 # [MS-DOC] FibRgFcLcb97 indexes for the main/header/footnote/comment,

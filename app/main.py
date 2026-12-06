@@ -20,7 +20,7 @@ from . import config
 from .execution import convert_job, worker_slot
 from .formats import CATEGORIES, FORMATS, INPUT_FORMATS, OUTPUT_LABELS
 from .image_formats import ADVANCED_IMAGES
-from .image_options import parse_options, validate_options
+from .image_options import parse_options
 from .jobs import JobAdmission, periodic_sweep, sweep_jobs
 from .registry import (BY_PAIR, CATEGORY_ENGINE, EDGES, ENGINES, INPUT_IDS, STANDALONE_ENGINES,
                        available_outputs, canonical_output, mime_types, name_hint, options_for, public_edge)
@@ -215,7 +215,7 @@ def validate_detected(detected: dict) -> str:
 
 def edge_settings(edge, raw: str, characteristics: dict) -> dict:
     try:
-        return validate_options(edge.options, parse_options(raw), characteristics)
+        return edge.validate_options(parse_options(raw), characteristics)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
 

@@ -19,9 +19,11 @@ from pypdf import PdfReader, PdfWriter
 from app.image_formats import ADVANCED_IMAGES
 from app.office_formats import OFFICE_FORMATS
 from app.registry import DIRECT_EDGES
+from media_fixtures import check_media_output, check_media_settings, media_inputs
+from app.media_formats import MEDIA
 from office_fixtures import SEED, TEXT, check_office_content, check_office_pdf, office_seed
 from image_fixtures import advanced_sample, check_image_output
-from app.formats import FORMATS, FORMAT_SPECS, IMAGE_OUTPUTS, VIDEO_OUTPUTS
+from app.formats import FORMATS, FORMAT_SPECS, IMAGE_OUTPUTS
 
 BASE_URL = os.getenv("CONVERTATRON_SMOKE_URL")
 CONTAINER = os.getenv("CONVERTATRON_SMOKE_CONTAINER")
@@ -82,18 +84,8 @@ def fixtures():
         output.writeframes(bytes(16000))
     save("sample.wav", wav.getvalue())
     data["wav"] = wav.getvalue()
-    audio_codecs = {"flac": "flac", "mp3": "libmp3lame", "ogg": "libvorbis", "aac": "aac", "m4a": "aac"}
-    video_codecs = {"mp4": ("libx264", "aac"), "mkv": ("libx264", "aac"), "mov": ("libx264", "aac"),
-                    "webm": ("libvpx-vp9", "libopus"), "avi": ("mpeg4", "libmp3lame")}
-    for slug, codec in audio_codecs.items():
-        docker("ffmpeg", "-nostdin", "-v", "error", "-y", "-i", f"{FIXTURES}/sample.wav",
-               "-c:a", codec, f"{FIXTURES}/sample.{slug}")
-        data[slug] = load(f"sample.{slug}")
-    for slug, (video, audio) in video_codecs.items():
-        docker("ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "1", "-f", "lavfi", "-i",
-               "color=blue:s=64x48:r=10:d=0.5", "-i", f"{FIXTURES}/sample.wav", "-shortest",
-               "-c:v", video, "-threads", "1", "-c:a", audio, f"{FIXTURES}/sample.{slug}")
-        data[slug] = load(f"sample.{slug}")
+    media_inputs(docker, FIXTURES)
+    data.update({kind: load(f"sample.{kind}") for kind in MEDIA})
     for kind in SEED.values():
         data[kind] = office_seed(kind)
         save(f"sample.{kind}", data[kind])
@@ -121,11 +113,33 @@ def test_every_direct_pair(fixtures, edge):
         check_office_content(result, edge.source, output)
     else:
         save(f"checked.{output}", result)
-        probe = json.loads(docker("ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json",
-                                  f"{FIXTURES}/checked.{output}"))
-        expected = "video" if output in VIDEO_OUTPUTS else "audio"
-        assert probe["streams"][0]["codec_type"] == expected
-        assert 0.2 <= float(probe["format"]["duration"]) <= 1.0
+        check_media_output(docker, f"{FIXTURES}/checked.{output}", output)
+
+
+def test_media_options_and_tracks(fixtures):
+    def with_options(name, output, options):
+        response = httpx.post(f"{BASE_URL}/api/convert", files={"file": (name, load(name))},
+                              headers={"X-Conversion-Options": json.dumps(options)},
+                              data={"output_format": output}, timeout=60)
+        assert response.status_code == 200, response.text
+        return response.content
+
+    check_media_settings(docker, save, with_options, FIXTURES)
+    for bad in ("aiff", "ac3", "wma", "mpeg", "ts", "3gp", "flv", "asf"):
+        response = httpx.post(f"{BASE_URL}/api/convert", files={"file": (f"cut.{bad}", fixtures[bad][:16])},
+                              data={"output_format": "wav"}, timeout=60)
+        assert response.status_code == 422, (bad, response.text)
+    for name, output, options in (
+        ("sample.mov", "webm", {"video_codec": "h264"}),
+        ("sample.wav", "m4a", {"sample_depth": 24}),
+        ("sample.wav", "flac", {"sample_depth": 32}),
+        ("tracks.mp4", "mkv", {"audio_track": 2}),
+        ("sample.wav", "m4a", {"audio_codec": "alac", "sample_depth": 32}),
+    ):
+        response = httpx.post(f"{BASE_URL}/api/convert", files={"file": (name, load(name))},
+                              headers={"X-Conversion-Options": json.dumps(options)},
+                              data={"output_format": output}, timeout=60)
+        assert response.status_code == 400, response.text
 
 
 @pytest.mark.parametrize("spec", FORMAT_SPECS, ids=lambda spec: spec.slug)
@@ -207,6 +221,10 @@ def test_oversized_upload_and_job_cleanup(fixtures):
 
 def test_worker_egress_from_server_with_inbound_http(fixtures):
     marker = f"{FIXTURES}/egress-requests"
+    picture = io.BytesIO()
+    Image.new("RGB", (19, 23), "magenta").save(picture, "PNG")
+    save("linked-picture-canary.png", picture.getvalue())
+    local_canary = f"{FIXTURES}/linked-picture-canary.png"
     server_code = """
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -217,10 +235,10 @@ class Probe(BaseHTTPRequestHandler):
             f.write(self.path + "\\n")
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(b"local egress probe")
+        self.wfile.write(Path(sys.argv[2]).read_bytes())
 HTTPServer(("127.0.0.1", 18081), Probe).serve_forever()
 """
-    probe = subprocess.Popen(["docker", "exec", "-i", CONTAINER, "python", "-c", server_code, marker],
+    probe = subprocess.Popen(["docker", "exec", "-i", CONTAINER, "python", "-c", server_code, marker, local_canary],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     target = "http://127.0.0.1:18081"
     try:
@@ -238,12 +256,27 @@ HTTPServer(("127.0.0.1", 18081), Probe).serve_forever()
                'configure_worker(Path("/tmp/qualification-fixtures")); '
                'assert subprocess.run([sys.executable, "-c", sys.argv[1]], capture_output=True).returncode != 0',
                f'import urllib.request; urllib.request.urlopen("{target}/child", timeout=1)')
-        linked = office_seed("odt", extra=(
-            '<text:p><draw:frame svg:width="1cm" svg:height="1cm">'
-            f'<draw:image xlink:href="{target}/document" xlink:type="simple"/>'
-            '</draw:frame></text:p>'
-        ))
-        assert TEXT in PdfReader(io.BytesIO(convert("linked.odt", linked, "pdf"))).pages[0].extract_text()
+        def document(*, target=None):
+            source = io.BytesIO(office_seed("odt"))
+            rewritten = io.BytesIO()
+            with zipfile.ZipFile(source) as before, zipfile.ZipFile(rewritten, "w") as after:
+                for part in before.infolist():
+                    raw = before.read(part)
+                    if part.filename == "Pictures/sample.png":
+                        raw = picture.getvalue()
+                    if part.filename == "content.xml" and target is not None:
+                        raw = raw.replace(b"Pictures/sample.png", target.encode())
+                    after.writestr(part, raw)
+            return rewritten.getvalue()
+
+        def pdf_images(source):
+            pdf = PdfReader(io.BytesIO(convert("linked.odt", source, "pdf")))
+            assert TEXT in pdf.pages[0].extract_text()
+            return [image.image.size for page in pdf.pages for image in page.images]
+
+        assert (19, 23) in pdf_images(document())
+        assert (19, 23) not in pdf_images(document(target=f"{target}/document"))
+        assert (19, 23) not in pdf_images(document(target=f"file://{local_canary}"))
         playlist = f"#EXTM3U\n#EXTINF:1,\n{target}/media\n".encode()
         response = httpx.post(f"{BASE_URL}/api/convert", files={"file": ("fixture.mp4", playlist)},
                               data={"output_format": "webm"}, timeout=30)
