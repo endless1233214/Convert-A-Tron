@@ -333,6 +333,58 @@ async def batch_suite():
         print("PASS scoped batch receipts, atomic selection, ETags, stale sessions, one retry and concurrent quota-limited cancellation")
 
 
+async def wait_state(path, auth, desired):
+    async with asyncio.timeout(10):
+        while True:
+            response = (await request('GET', path, auth))[2]
+            if response.get('state') == desired:
+                return response
+            if response.get('state') in {'failed','cancelled','expired'}:
+                raise AssertionError(response)
+            await asyncio.sleep(0.04)
+
+
+async def office_batch_suite():
+    configure_transport()
+    async with app.router.lifespan_context(app):
+        status, headers, created = await request("POST", PREFIX + "/sessions", MUTATE)
+        assert status == 201, created
+        owner = created["owner"]
+        auth = {"cookie": headers[b"set-cookie"].decode().partition(";")[0]}
+        mutation = auth | MUTATE
+        content = multipart(br"{\rtf1\ansi Durable editable Office text.\par Second paragraph.}", "misleading.jpg")
+        intake = mutation | {
+            "content-type": "multipart/form-data; boundary=sample",
+            "content-length": str(len(content)),
+            "x-file-count": "1",
+            "idempotency-key": key(),
+        }
+        status, _, receipt = await request("POST", scope(owner), intake, content)
+        assert status == 202, receipt
+        office_batch = f"{scope(owner)}/{receipt['batch']}"
+        office_job = (await request("GET", office_batch, auth))[2]["jobs"][0]["id"]
+        office_path = f"{PREFIX}/owners/{owner}/jobs/{office_job}"
+        office = await wait_state(office_path, auth, "ready")
+        assert office["identification"]["format"] == "rtf"
+        assert {item["destination"] for item in office["identification"]["options"]} == {"doc", "docx", "odt", "pdf"}
+        for edge, options, expected in (("rtf.to.ods", {}, 409), ("rtf.to.odt", {"quality": 90}, 409),
+                                        ("rtf.to.odt", {}, 202)):
+            selection = json.dumps({office_job: {"edge": edge, "options": options}}).encode()
+            status, _, receipt = await request("POST", office_batch + "/schedule",
+                mutation | {"idempotency-key": key(), "content-type": "application/json"}, selection)
+            assert status == expected, receipt
+        completed = await wait_state(office_path, auth, "completed")
+        assert completed["accepted_options"] == {}
+        route = office_path + "/result"
+        code, headers, editable = await request("GET", route, auth, raw=True)
+        assert code == 200 and headers[b"content-type"] == b"application/vnd.oasis.opendocument.text"
+        with zipfile.ZipFile(io.BytesIO(editable)) as package:
+            assert b"Durable editable Office text." in package.read("content.xml")
+            assert b"Second paragraph." in package.read("content.xml")
+        assert (await request("DELETE", route, mutation | {"idempotency-key": key()}))[0] == 204
+        print("PASS Office batch scheduling, accepted options and editable result integrity")
+
+
 async def background_suite():
     from PIL import Image
 
@@ -349,64 +401,30 @@ async def background_suite():
         Image.new('RGBA', (48,24), (0, 0, 0, 0)).save(image, format='PNG')
         body = multipart(image.getvalue())
 
-        async def upload(payload=body, *, include_batch=False):
+        async def upload():
             headers = dict(mutation, **{'content-type':'multipart/form-data; boundary=sample',
-                        'content-length':str(len(payload)), 'x-file-count':'1', 'idempotency-key':key()})
-            status, _, receipt = await request('POST', scope(owner), headers, payload)
+                        'content-length':str(len(body)), 'x-file-count':'1', 'idempotency-key':key()})
+            status, _, receipt = await request('POST', scope(owner), headers, body)
             assert status == 202, receipt
             batch = f"{scope(owner)}/{receipt['batch']}"
             job = (await request('GET', batch, auth))[2]['jobs'][0]['id']
-            path = f'{PREFIX}/owners/{owner}/jobs/{job}'
-            return (path, job, batch) if include_batch else (path, job)
-
-        async def state(path, desired):
-            async with asyncio.timeout(10):
-                while True:
-                    response = (await request('GET', path, auth))[2]
-                    if response.get('state') == desired:
-                        return response
-                    if response.get('state') in {'failed','cancelled','expired'}:
-                        raise AssertionError(response)
-                    await asyncio.sleep(0.04)
+            return f'{PREFIX}/owners/{owner}/jobs/{job}', job
 
         async def result_path(job):
             item = await store.call(lambda: store.db.execute("SELECT object_key FROM storage_entries WHERE job=? AND kind='result'", (job,)).fetchone()[0])
             return DATA.data / 'results' / item
 
-        office_path, office_job, office_batch = await upload(
-            multipart(br"{\rtf1\ansi Durable editable Office text.\par Second paragraph.}", "misleading.jpg"),
-            include_batch=True,
-        )
-        office = await state(office_path, "ready")
-        assert office["identification"]["format"] == "rtf"
-        assert {item["destination"] for item in office["identification"]["options"]} == {"doc", "docx", "odt", "pdf"}
-        for edge, options, expected in (("rtf.to.ods", {}, 409), ("rtf.to.odt", {"quality": 90}, 409),
-                                        ("rtf.to.odt", {}, 202)):
-            selection = json.dumps({office_job: {"edge": edge, "options": options}}).encode()
-            status, _, receipt = await request("POST", office_batch + "/schedule",
-                mutation | {"idempotency-key": key(), "content-type": "application/json"}, selection)
-            assert status == expected, receipt
-        completed = await state(office_path, "completed")
-        assert completed["accepted_options"] == {}
-        route = office_path + "/result"
-        code, headers, editable = await request("GET", route, auth, raw=True)
-        assert code == 200 and headers[b"content-type"] == b"application/vnd.oasis.opendocument.text"
-        with zipfile.ZipFile(io.BytesIO(editable)) as package:
-            assert b"Durable editable Office text." in package.read("content.xml")
-            assert b"Second paragraph." in package.read("content.xml")
-        assert (await request("DELETE", route, mutation | {"idempotency-key": key()}))[0] == 204
-
         schedule = mutation | {'x-conversion-edge':'png.to.jpg',
                                'x-conversion-options': json.dumps({'quality': 95, 'background': '#209060'})}
         path, job = await upload()
-        ready = await state(path, 'ready')
+        ready = await wait_state(path, auth, 'ready')
         assert ready['identification']['format'] == 'png'
         assert 'png.to.jpg' in {item['id'] for item in ready['identification']['options']}
         assert (await request('GET', path, foreign))[0] == 404
         assert (await request('GET', f'{PREFIX}/owners/{owner}/batches', auth))[2]['batches']
         assert (await request('POST', path+'/schedule', mutation | {'x-conversion-edge':'png.to.mp3'}))[0] == 422
         assert (await request('POST', path+'/schedule', schedule))[0] == 202
-        await state(path, 'completed')
+        await wait_state(path, auth, 'completed')
         route = path + '/result'
         code, headers, image_result = await request('GET', route, auth, raw=True)
         assert code == 200 and image_result.startswith(b'\xff\xd8\xff')
@@ -457,9 +475,9 @@ async def background_suite():
         await store.call(lambda: store.db.execute("DELETE FROM mutations"))
 
         path, job = await upload()
-        await state(path, 'ready')
+        await wait_state(path, auth, 'ready')
         assert (await request('POST', path+'/schedule', schedule))[0] == 202
-        await state(path, 'completed')
+        await wait_state(path, auth, 'completed')
         def expire_result():
             with store.transaction():
                 store.db.execute("UPDATE jobs SET expires=0 WHERE id=?", (job,))
@@ -467,10 +485,10 @@ async def background_suite():
         await store.call(expire_result)
         assert (await request('GET', path+'/result', auth))[0] == 410
         assert (await request('GET', path+'/result', foreign))[0] == 404
-        await state(path, 'expired')
+        await wait_state(path, auth, 'expired')
 
         path, job = await upload()
-        await state(path, 'ready')
+        await wait_state(path, auth, 'ready')
         reached, allow = threading.Event(), threading.Event()
         def pause(point):
             if point == 'output_copied':
@@ -489,21 +507,21 @@ async def background_suite():
         finally:
             control_pressure.unlink(missing_ok=True)
             allow.set()
-        await state(path, 'cancelled')
+        await wait_state(path, auth, 'cancelled')
         assert (await request('GET', path+'/result', auth))[0] == 404
         store.fault = lambda _: None
 
         path, job = await upload()
-        await state(path, 'ready')
+        await wait_state(path, auth, 'ready')
         assert (await request('POST', path+'/schedule', schedule))[0] == 202
-        await state(path, 'completed')
+        await wait_state(path, auth, 'completed')
         async def broken(message):
             if message['type'] == 'http.response.body':
                 raise OSError('synthetic disconnect')
         assert (await request('GET', path+'/result', auth, raw=True, observe=broken))[0] == 200
         assert await store.call(lambda: not store.pins)
         page_cap_path, page_cap_job = await upload()
-        await state(page_cap_path, 'ready')
+        await wait_state(page_cap_path, auth, 'ready')
         def cap_receipt_growth():
             with store.transaction():
                 store.db.execute("CREATE TABLE mutation_pressure (value BLOB)")
@@ -515,10 +533,10 @@ async def background_suite():
         await store.call(cap_receipt_growth)
         release = mutation | {'idempotency-key': key()}
         assert (await request('POST', page_cap_path+'/schedule', schedule | {'idempotency-key': key()}))[0] == 507
-        await state(page_cap_path, 'ready')
+        await wait_state(page_cap_path, auth, 'ready')
         assert (await request('POST', page_cap_path+'/cancel', release))[0] == 204
         assert (await request('POST', page_cap_path+'/cancel', release))[0] == 204
-        await state(page_cap_path, 'cancelled')
+        await wait_state(page_cap_path, auth, 'cancelled')
         assert await store.call(lambda: not store.db.execute(
             "SELECT 1 FROM storage_entries WHERE job=?", (page_cap_job,)).fetchone())
         assert await store.call(lambda: store.db.execute("SELECT count(*) FROM mutations").fetchone()[0]) == 0
@@ -1029,6 +1047,9 @@ if __name__ == "__main__":
         elif sys.argv[1] == 'batch':
             require_container_foreground()
             asyncio.run(batch_suite())
+        elif sys.argv[1] == 'office-batch':
+            require_container_foreground()
+            asyncio.run(office_batch_suite())
         elif sys.argv[1] == 'background':
             require_container_foreground()
             asyncio.run(background_suite())
