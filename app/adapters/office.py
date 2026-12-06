@@ -47,10 +47,10 @@ def convert(source: Path, destination: Path, input_format: str, output_format: s
     (user / "registrymodifications.xcu").write_text(PROFILE, encoding="utf-8")
     staged = None
     try:
-        if input_format == "xls" and output_format == "xlsx" and source.parent != destination.parent:
+        if output_format == "xlsx" and source.parent != destination.parent:
             # Calc's XLSX exporter can fail after loading an extensionless
             # retained workbook outside the writable attempt directory.
-            staged = destination.parent / "source.xls"
+            staged = destination.parent / f"source.{input_format}"
             with source.open("rb") as original, os.fdopen(
                 os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400), "wb"
             ) as copy:
