@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import warnings
-import zipfile
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -26,7 +25,6 @@ AUDIO_CODECS = {"mp3": "libmp3lame", "wav": "pcm_s16le", "flac": "flac",
 VIDEO_CODECS = {"mp4": ("libx264", "aac"), "mov": ("libx264", "aac"),
                 "mkv": ("libx264", "aac"), "webm": ("libvpx-vp9", "libopus"),
                 "avi": ("mpeg4", "libmp3lame")}
-MAX_RENDER_DIMENSION = 1800
 
 
 def open_image(source: Path) -> Image.Image:
@@ -87,26 +85,6 @@ def merge_pdfs(sources: list[Path], destination: Path) -> None:
             handle.close()
 
 
-def render_pdf(source: Path, destination: Path) -> None:
-    with source.open("rb") as handle:
-        reader = PdfReader(handle)
-        if reader.is_encrypted:
-            raise ValueError("Encrypted PDF")
-        count = len(reader.pages)
-    if not 1 <= count <= config.MAX_PDF_PAGES:
-        raise ValueError("PDF page limit")
-    run(["pdftoppm", "-png", "-scale-to", str(MAX_RENDER_DIMENSION), "-l", str(count),
-         str(source), str(destination.parent / "page")])
-    pages = sorted(destination.parent.glob("page-*.png"), key=lambda p: int(p.stem.rsplit("-", 1)[1]))
-    if len(pages) != count or sum(page.stat().st_size for page in pages) > config.MAX_OUTPUT_MB * config.MIB:
-        raise ValueError("Unexpected PDF rendering output")
-    with zipfile.ZipFile(destination, "x") as archive:
-        for page in pages:
-            with Image.open(page, formats=["PNG"]) as rendered:
-                rendered.verify()
-            archive.write(page, page.name)
-
-
 def office_to_pdf(source: Path, destination: Path, expected: str) -> None:
     found = identify(source)
     if found["status"] != "identified" or found["format"] != expected:
@@ -148,8 +126,6 @@ def run_operation(operation: str, job: Path, extension: str, output: str) -> Non
     elif operation == "merge-pdf":
         files = sorted(job.glob("input-*.pdf"), key=lambda p: int(p.stem.split("-")[1]))
         merge_pdfs(files, destination)
-    elif operation == "pdf-to-images":
-        render_pdf(source, destination)
     else:
         raise ValueError("Unsupported operation")
     if not 0 < destination.stat().st_size <= config.MAX_OUTPUT_MB * config.MIB:

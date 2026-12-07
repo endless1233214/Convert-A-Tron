@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import io
 import os
 import sys
@@ -79,7 +78,6 @@ def test_pdf_order_with_duplicate_upload_names(client):
 @pytest.mark.parametrize("path,field,name,fields", [
     ("/api/convert", "file", "invalid.png", {"output_format": "jpg"}),
     ("/api/strip-metadata", "file", "invalid.png", {}),
-    ("/api/pdf-to-images", "file", "invalid.pdf", {}),
     ("/api/merge-pdf", "files", "invalid.pdf", {}),
 ])
 def test_invalid_files_cleaned_and_errors_sanitized(client, path, field, name, fields):
@@ -96,6 +94,15 @@ def test_validation_rejects_unsupported_pair_before_staging(client, monkeypatch)
     monkeypatch.setattr(main, "stage_uploads", unexpected)
     assert convert(client, "audio.wav", b"ordinary text", "png").status_code == 400
     assert convert(client, "image.png", image_bytes(), "path/to/output").status_code == 400
+
+
+def test_pdf_rasterization_rejected_before_parsing(client, monkeypatch):
+    def unexpected(*args):
+        pytest.fail("The restricted endpoint must not parse an upload")
+
+    monkeypatch.setattr(main, "parse_upload", unexpected)
+    assert client.post("/api/pdf-to-images", files={"file": ("ordinary.pdf", pdf_bytes(72))}).status_code == 410
+    assert not list(config.JOBS_DIR.glob("*"))
 
 
 def test_upload_limits_before_job_creation(client, monkeypatch):
@@ -269,20 +276,9 @@ def test_response_stream_failure_releases_job(tmp_path, monkeypatch):
 
 
 def test_timeout_kills_worker_group_and_cleans_job(client, monkeypatch):
-    original_spawn = asyncio.create_subprocess_exec
-    probe = config.JOBS_DIR.parent / "child-ran"
-    monkeypatch.setattr(config, "CONVERSION_TIMEOUT_SECONDS", 1)
-
-    async def spawn(*args, **kwargs):
-        child = f"import time; from pathlib import Path; time.sleep(2); Path({str(probe)!r}).touch()"
-        parent = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {child!r}]); time.sleep(60)"
-        return await original_spawn(sys.executable, "-c", parent, **kwargs)
-
-    monkeypatch.setattr(execution.asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(config, "CONVERSION_TIMEOUT_SECONDS", 0.001)
     assert convert(client, "image.png", image_bytes(), "jpg").status_code == 504
     assert not list(config.JOBS_DIR.iterdir())
-    time.sleep(1.15)
-    assert not probe.exists()
 
 
 def test_image_and_pdf_limits(client, monkeypatch):

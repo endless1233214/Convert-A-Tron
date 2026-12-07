@@ -89,7 +89,7 @@ def configure_worker(job=None, *, retained_input=None, retained_identity=None) -
         prctl(4, 0)  # PR_SET_DUMPABLE: block same-UID inspection by sibling processes.
         memory = config.WORKER_MEMORY_MB * config.MIB
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
-        disable_worker_network(retained_input=retained_input is not None)
+        disable_worker_network(retained_input=config.REQUIRE_WORKER_ISOLATION or retained_input is not None)
         if config.REQUIRE_WORKER_ISOLATION or retained_input is not None:
             if job is None:
                 raise RuntimeError("A private job directory is required")

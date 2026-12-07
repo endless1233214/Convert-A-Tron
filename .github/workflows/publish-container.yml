@@ -91,6 +91,7 @@ jobs:
           manifest="$(docker image inspect --format '{{.Descriptor.Digest}}' "$candidate")"
           config="$(jq -er '.config.digest' "candidate-layout/blobs/sha256/${manifest#sha256:}")"
           docker run -i --rm --pull never --network none --entrypoint python \
+            -e CANDIDATE_PDF_PROFILE=restricted \
             -e CANDIDATE_REVISION="$(git rev-parse HEAD)" \
             -e CANDIDATE_MANIFEST="$manifest" \
             -e CANDIDATE_CONFIG="$config" \

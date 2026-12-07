@@ -10,6 +10,14 @@ WORKDIR /build
 COPY scripts/build-ffmpeg.sh /usr/local/src/
 RUN sh /usr/local/src/build-ffmpeg.sh
 
+FROM $UBUNTU_IMAGE AS freetype-build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl gnupg gpgv make gcc libc6-dev pkg-config xz-utils \
+    zlib1g-dev libbz2-dev libpng-dev libbrotli-dev libharfbuzz-dev
+WORKDIR /build
+COPY scripts/build-freetype.sh scripts/freetype-release-key.asc /usr/local/src/
+RUN sh /usr/local/src/build-freetype.sh
+
 FROM $UBUNTU_IMAGE
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -24,21 +32,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libaom3 libdav1d7 libmp3lame0 libvorbisenc2 libopus0 libx264-165 libvpx12 \
     libx265-215 libopenjp2-7 libwebpmux3 libwebp7 libbrotli1 \
     libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress \
-    poppler-utils ca-certificates fonts-dejavu-core \
+    ca-certificates fonts-dejavu-core libpng16-16t64 libbz2-1.0 \
     && dpkg-query -W -f='${db:Status-Abbrev}\t${binary:Package}\t${source:Package}\n' \
        | awk '$1 == "ii" && ($3 == "util-linux" || $3 == "perl") { print $2 }' \
        | xargs -r apt-get install -y --only-upgrade \
     && rm -f /usr/bin/pebble \
+    && rm /usr/lib/libreoffice/program/xpdfimport \
+    && dpkg-query -L libpoppler156 | awk '/\/libpoppler\.so\./ { print }' | xargs -r rm -- \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=ffmpeg-build /opt/ffmpeg /opt/ffmpeg
+COPY --from=freetype-build /opt/parser-libs/lib/libfreetype.so.6* /opt/parser-libs/lib/
+COPY --from=freetype-build /opt/parser-libs/share/freetype-source /opt/parser-libs/share/freetype-source
 RUN ln -s /opt/ffmpeg/bin/ffmpeg /opt/ffmpeg/bin/ffprobe /usr/bin/
 WORKDIR /app
 COPY requirements.txt requirements.lock .
-COPY scripts/link_pillow_brotli.py /usr/local/src/
+COPY scripts/link_pillow_libraries.py /usr/local/src/
 RUN python3 -m venv /opt/venv \
     && pip install --no-cache-dir --upgrade pip==26.3 \
     && pip install --no-cache-dir -r requirements.txt -c requirements.lock \
-    && python /usr/local/src/link_pillow_brotli.py \
+    && python /usr/local/src/link_pillow_libraries.py \
     && pip check > /opt/venv/dependency-check.txt \
     && pip uninstall --yes pip
 COPY app ./app

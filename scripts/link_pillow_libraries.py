@@ -1,4 +1,4 @@
-"""Use Ubuntu's security-fixed Brotli ABI for the Pillow wheel's private names."""
+"""Resolve Pillow's private ABI names to verified parser library builds."""
 
 import base64
 import csv
@@ -9,20 +9,27 @@ from importlib.metadata import distribution
 from pathlib import Path
 
 
-def main():
-    package = "libbrotli1"
+def distro_library(package, floor, *sonames):
     version = subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", package], text=True)
-    subprocess.run(["dpkg", "--compare-versions", version, "ge", "1.2.0-3ubuntu0.1"], check=True)
+    subprocess.run(["dpkg", "--compare-versions", version, "ge", floor], check=True)
     installed = subprocess.check_output(["dpkg-query", "-L", package], text=True).splitlines()
+    for soname in sonames:
+        target, = (Path(file) for file in installed if Path(file).name == soname)
+        yield target.resolve(strict=True)
+
+
+def main():
+    decoder, common = distro_library("libbrotli1", "1.2.0-3ubuntu0.1", "libbrotlidec.so.1", "libbrotlicommon.so.1")
+    png, = distro_library("libpng16-16t64", "1.6.57-1ubuntu0.1", "libpng16.so.16")
+    freetype = Path("/opt/parser-libs/lib/libfreetype.so.6").resolve(strict=True)
     wheel = distribution("Pillow")
     record, = (Path(wheel.locate_file(file)) for file in wheel.files if file.name == "RECORD")
     with record.open(newline="") as stream:
         rows = list(csv.reader(stream))
 
-    for library in ("libbrotlidec", "libbrotlicommon"):
-        row, = (row for row in rows if re.fullmatch(rf"pillow\.libs/{library}-[a-f0-9]+\.so\.1\..+", row[0]))
-        target, = (Path(file) for file in installed if Path(file).name == f"{library}.so.1")
-        target = target.resolve(strict=True)
+    for library, soname, target in (("libbrotlidec", 1, decoder), ("libbrotlicommon", 1, common),
+                                    ("libpng16", 16, png), ("libfreetype", 6, freetype)):
+        row, = (row for row in rows if re.fullmatch(rf"pillow\.libs/{library}-[a-f0-9]+\.so\.{soname}\..+", row[0]))
         bundled = Path(wheel.locate_file(row[0]))
         if not bundled.is_file() or bundled.is_symlink():
             raise ValueError(f"Expected a regular wheel library: {bundled}")

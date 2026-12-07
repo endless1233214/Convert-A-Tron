@@ -1,0 +1,13 @@
+# Distribution evidence for owner review
+
+| Binary family | Exact build and source evidence |
+|---|---|
+| FFmpeg and ffprobe | Signed upstream 9.1 archive, signature, GPL notice and build script are in `/opt/ffmpeg/share/ffmpeg-source`. The workflow records binary hashes, build configuration and the resolved shared libraries. This build enables GPL code and links the distro x265 library. |
+| Ubuntu system x265 | The distro `libx265-215` is `4.1-4` in the qualified base. Its Ubuntu source package provides the distro source and patches. Use the exact installed package and manifest in the qualification record. |
+| Wheel x265 | Pillow-Heif reports `4.3+1-e9b8812`. Its `v1.9.0` wheel recipe selects the Multicoreware 4.3 release archive, SHA-256 `83c53e4c8bbb8f1e33ed59e10a7d621d1d7801ca853910c3eb41f038b8ffb121`. |
+| Wheel libheif | Pillow-Heif reports `1.23.7`. Its recipe selects the libheif 1.23.7 release archive, SHA-256 `f7483e818503ea6224c8863e4a56ac02c7089021a98472c811c12aa19faf2475`. |
+| Wheel libde265 | Pillow-Heif reports `1.1.3`. Its recipe selects the libde265 1.1.3 release archive, SHA-256 `554228bd17788c99a7e63b37ab5634722190e6e2bf60c1dcb01cef328e133905`. |
+
+The upstream wheel recipe is pinned by tag and commit `cc61989ffe163d4e9f1bb2a423800829bb7be84f`. Confirm corresponding source for both built wheel artifacts, including the exact x265 suffix, applied modifications, wheel packaging scripts and bundled notices. Exact ELF hashes and loader paths are in the qualification artifacts. Distribution approval must address source availability and notices for the linked components, and any HEVC patent obligations applicable to the distribution. [FFmpeg licensing](https://ffmpeg.org/legal.html) · [Pillow-Heif wheel recipe](https://github.com/bigcat88/pillow_heif/blob/cc61989ffe163d4e9f1bb2a423800829bb7be84f/libheif/build_libs.py) · [x265 source release](https://github.com/Multicorewareinc/x265/releases/tag/4.3) · [libheif source release](https://github.com/strukturag/libheif/releases/tag/v1.23.7) · [libde265 source release](https://github.com/strukturag/libde265/releases/tag/v1.1.3)
+
+If HEVC distribution cannot be approved, the smallest separate distribution profile would rebuild FFmpeg without its external or native HEVC codecs and filters, omit the Ubuntu x265 package, and omit the HEVC-containing Pillow-Heif wheel and its bundled x265, libde265 and libheif ELF payload. Preserve Pillow's independent AVIF functionality. Advertise the HEIC and HEVC capability changes explicitly, enforce the removed media codecs at the worker boundary, and verify binary, SBOM and route differences on both architectures. The restricted PDF candidate still ships the HEVC binaries and requires the distribution review.

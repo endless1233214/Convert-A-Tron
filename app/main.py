@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from . import config
 from .execution import convert_job
 from .formats import CATEGORIES, FORMATS, INPUT_FORMATS, OUTPUT_LABELS, conversion_for
-from .landlock import prctl
+from .supervision import require_container_foreground
 from .storage import Storage
 from .worker_result import download
 from .jobs import JobAdmission, periodic_sweep, sweep_jobs
@@ -26,8 +26,8 @@ from .uploads import files_for, parse_upload, stage_uploads, upload_name
 async def lifespan(app: FastAPI):
     storage = app.state.storage = Storage()
     app.state.workers = anyio.CapacityLimiter(config.MAX_CONCURRENT_JOBS)
-    if sys.platform == "linux" and config.REQUIRE_WORKER_ISOLATION:
-        prctl(4, 0)
+    if sys.prefix == "/opt/venv":
+        require_container_foreground()
     storage.start()
     try:
         await anyio.to_thread.run_sync(lambda: sweep_jobs(orphaned=storage.lock is not None))
@@ -132,7 +132,8 @@ def capabilities() -> dict:
         "max_request_mb": config.MAX_REQUEST_MB,
         "max_files": config.MAX_FILES,
         "max_concurrent_jobs": config.MAX_CONCURRENT_JOBS,
-        "operations": ["convert", "strip-metadata", "merge-pdf", "pdf-to-images"],
+        "operations": ["convert", "strip-metadata", "merge-pdf"],
+        "restricted_operations": ["pdf-to-images"],
         "input_formats": list(FORMATS),
         "conversions": {spec.slug: {"extensions": spec.extensions, "outputs": spec.outputs, "status": "implemented"}
                         for spec in FORMATS.values()},
@@ -180,12 +181,6 @@ async def merge_pdf(request: Request):
     return download(job, "pdf", "merged.pdf", {"Cache-Control": "no-store"})
 
 
-@app.post("/api/pdf-to-images", openapi_extra=upload_schema())
-async def pdf_images(request: Request):
-    async with parse_upload(request, 1) as form:
-        uploads = files_for(form, "file", 1, 1)
-        if upload_name(uploads[0])[1] != "pdf":
-            raise HTTPException(400, "Choose a PDF file")
-        job = await stage_uploads(request, uploads, ["pdf"])
-    await convert_job(request, job, "pdf-to-images", "pdf", "zip")
-    return download(job, "zip", "pdf-images.zip", {"Cache-Control": "no-store"})
+@app.post("/api/pdf-to-images", include_in_schema=False)
+async def pdf_images():
+    raise HTTPException(410, "PDF rasterization is unavailable in this security maintenance build")

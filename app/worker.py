@@ -10,9 +10,14 @@ from .isolation import configure_worker, protect_worker_lifetime
 
 def main() -> int:
     operation, directory, extension, output, parent = sys.argv[1:]
-    job = Path(directory)
+    protect_worker_lifetime(int(parent))
+    return run_job(operation, Path(directory), extension, output)
+
+
+def run_job(operation: str, job: Path, extension: str, output: str) -> int:
+    if operation not in {"convert", "merge-pdf", "strip-metadata"}:
+        return 65
     try:
-        protect_worker_lifetime(int(parent))
         configure_worker(job)
     except (OSError, RuntimeError, ValueError):
         return 70

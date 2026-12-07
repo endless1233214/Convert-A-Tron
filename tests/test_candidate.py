@@ -149,7 +149,7 @@ def test_every_direct_pair(fixtures, spec, output):
         assert 0.2 <= float(probe["format"]["duration"]) <= 1.0
 
 
-def test_pdf_render_and_order():
+def test_pdf_merge_and_render_restriction():
     files = []
     for width in (72, 144):
         buffer = io.BytesIO()
@@ -161,15 +161,28 @@ def test_pdf_render_and_order():
     assert merged.status_code == 200, merged.text
     assert [float(page.mediabox.width) for page in PdfReader(io.BytesIO(merged.content)).pages] == [72, 144]
     rendered = httpx.post(f"{BASE_URL}/api/pdf-to-images", files={"file": ("merged.pdf", merged.content)}, timeout=30)
-    assert rendered.status_code == 200, rendered.text
-    with zipfile.ZipFile(io.BytesIO(rendered.content)) as archive:
-        shapes = []
-        for name in archive.namelist():
-            with Image.open(io.BytesIO(archive.read(name))) as image:
-                assert image.format == "PNG"
-                image.load()
-                shapes.append(image.size)
-        assert len(shapes) == 2 and shapes[0][0] == shapes[0][1] and shapes[1][0] == 2 * shapes[1][1]
+    assert rendered.status_code == 410, rendered.text
+    capabilities = httpx.get(f"{BASE_URL}/api/capabilities", timeout=5).json()
+    assert "pdf-to-images" in capabilities["restricted_operations"]
+    assert "pdf-to-images" not in capabilities["operations"]
+    homepage = httpx.get(f"{BASE_URL}/", timeout=5).text
+    assert 'data-endpoint="/api/pdf-to-images"' not in homepage
+    assert "PDF to PNG is temporarily unavailable" in homepage
+    worker_code = "from pathlib import Path; from app.worker import run_job; assert run_job('pdf-to-images', Path('/tmp/unused'), 'pdf', 'zip') == 65"
+    docker("python", "-c", worker_code)
+
+
+def test_office_rejects_embedded_pdf():
+    source = io.BytesIO(make_document("odt"))
+    embedded = io.BytesIO()
+    pdf = PdfWriter()
+    pdf.add_blank_page(width=72, height=72)
+    pdf.write(embedded)
+    with zipfile.ZipFile(source, "a") as archive:
+        archive.writestr("Pictures/drawing.bin", embedded.getvalue())
+    response = httpx.post(f"{BASE_URL}/api/convert", files={"file": ("embedded.odt", source.getvalue())},
+                          data={"output_format": "pdf"}, timeout=15)
+    assert response.status_code == 422, response.text
 
 
 def test_concurrent_office(fixtures):
@@ -226,6 +239,8 @@ HTTPServer(("127.0.0.1", 18081), Probe).serve_forever()
         assert load("sample.docx")
         child = """
 import errno
+import os
+import socket
 import sys
 import urllib.error
 import urllib.request
@@ -243,6 +258,14 @@ except PermissionError as exc:
     assert exc.errno == errno.EACCES, exc
 else:
     raise AssertionError("Worker child read a file from outside its job directory")
+for action in (lambda: socket.socket(socket.AF_UNIX), lambda: os.kill(os.getppid(), 0),
+               lambda: os.chmod(sys.argv[2], 0o600)):
+    try:
+        action()
+    except PermissionError as exc:
+        assert exc.errno == errno.EPERM, exc
+    else:
+        raise AssertionError("Worker child escaped the inherited IPC or metadata policy")
 """
         parent = """
 from pathlib import Path
