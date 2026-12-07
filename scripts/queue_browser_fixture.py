@@ -163,14 +163,22 @@ def exercise_browser(image, origin, restart, proxy, engine):
         assert page.evaluate(status_for_size, [intake, 1024 * 1024 + 1])[0] == 413
         assert proxy.last_upload_length > 1024 * 1024
         assert page.evaluate(status_for_size, [intake, 2 * 1024 * 1024 + 1]) == [413, False]
+        # Keep the fault active until the browser settles the upload. A browser
+        # can retry the same request on a new connection after the partial write.
+        proxy.interrupted_upload.clear()
         proxy.break_upload = True
-        page.locator('#batch-files').set_input_files({
-            'name': 'interrupted-upload.bin', 'mimeType': 'application/octet-stream', 'buffer': bytes(512 * 1024),
-        })
-        page.get_by_role('button', name='Upload and identify').click()
-        assert proxy.interrupted_upload.wait(10)
-        expect(page.locator('#batch-feedback')).to_contain_text(re.compile('upload was interrupted|upload could not be confirmed', re.I))
-        expect(page.locator('#batch-history')).not_to_contain_text('interrupted-upload.bin')
+        try:
+            page.locator('#batch-files').set_input_files({
+                'name': 'interrupted-upload.bin', 'mimeType': 'application/octet-stream', 'buffer': bytes(512 * 1024),
+            })
+            page.get_by_role('button', name='Upload and identify').click()
+            assert proxy.interrupted_upload.wait(10)
+            expect(page.locator('#batch-feedback')).to_contain_text(
+                re.compile('upload was interrupted|upload could not be confirmed', re.I)
+            )
+            expect(page.locator('#batch-history')).not_to_contain_text('interrupted-upload.bin')
+        finally:
+            proxy.break_upload = False
 
         proxy.drop_intake = True
         intake_posts = []
