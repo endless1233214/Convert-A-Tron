@@ -14,6 +14,7 @@ from ..config import MIB
 MAX_ZIP_ENTRIES = 2048
 MAX_ZIP_DIRECTORY = 2 * MIB
 MAX_EXTRA = 4096
+ZIP_METHODS = {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
 SAFE_EXTRA = {0x000a, 0x5455, 0x5855, 0x7855, 0x7875}
 LOCAL = struct.Struct("<4s5H3I2H")
 
@@ -73,7 +74,7 @@ def zip_members(path, archive: zipfile.ZipFile, directory: tuple[int, int, int])
         for index, entry in enumerate(entries):
             if entry.header_offset != source.tell() or entry.volume or entry.flag_bits & ~0x080E:
                 raise ValueError("Unsupported ZIP flags or layout")
-            if entry.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}:
+            if entry.compress_type not in ZIP_METHODS:
                 raise ValueError("Unsupported ZIP method")
             name = entry.orig_filename
             raw_name = name.encode("utf-8" if entry.flag_bits & 0x800 else "cp437")

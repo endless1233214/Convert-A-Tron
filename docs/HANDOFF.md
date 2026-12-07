@@ -4,7 +4,7 @@
 
 005D-1 starts from exact [draft PR #15](https://github.com/endless1233214/Convert-A-Tron/pull/15) head `33b12f7f74e22271f2704978243101305c446ec9`. All seven ZIPs from [run 47690071900](https://github.com/endless1233214/Convert-A-Tron/actions/runs/47690071900) matched GitHub's sizes and SHA-256 hashes in the owner NAS directory `Convert-A-Tron-artifacts/m005c-47690071900`. The offline assembly from both candidates and both independent reports reproduced `sha256:8fd8130b61454e1fb9dbe5fc23bfa4e522b9254c98fb864d88f2271b9406802e`. Both registry rehearsals matched the rebuilt index and their platform digests.
 
-The archive candidate adds eight canonical inputs and 26 direct routes, for 54 inputs and 555 routes. The stacked draft records the exact candidate revision, native qualification, OCI digests and open release findings. [Capability matrix](CAPABILITIES.md) · [Archive security, limits and fidelity](005d-1-archive-conversion.md)
+The archive candidate adds eight canonical inputs and 26 direct routes, for 54 inputs and 555 routes. [Stacked draft PR #16](https://github.com/endless1233214/Convert-A-Tron/pull/16) records the exact candidate revision, native qualification, OCI digests and open release findings. [Capability matrix](CAPABILITIES.md) · [Archive security, limits and fidelity](005d-1-archive-conversion.md)
 
 Independent ChatGPT and owner review precede release. The next checkpoint is 005D-2 structured data conversion, including explicit JSON, YAML, XML and tabular mapping contracts.
 

@@ -9,7 +9,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 from .archive_streams import ArchiveLimit
-from .archive_zip import zip_directory
+from .archive_zip import ZIP_METHODS, zip_directory
 from .office_policy import (MAX_LEGACY_DOCUMENT, ODF_MANIFEST, ODF_OFFICE, OOXML_RELATIONSHIPS, OOXML_TYPES,
                             UnsupportedOffice, inspect_package, inspect_presentation, inspect_rtf,
                             inspect_word_fields, inspect_workbook)
@@ -108,6 +108,9 @@ def probe_zip(path: Path, *, allow_archives: bool) -> dict:
             return result("ambiguous", container="zip")
         if any(entry.flag_bits & 1 for entry in entries):
             return result("encrypted", container="zip")
+        # Reject unsupported methods before opening any member, including Office declarations.
+        if any(entry.compress_type not in ZIP_METHODS for entry in entries):
+            return result("unsupported", container="zip")
         candidates = set(OFFICE_PARTS).intersection(names)
         odf_mime = b""
         if "mimetype" in names:

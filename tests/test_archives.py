@@ -84,6 +84,22 @@ def test_zip_streaming_descriptor_and_reserved_office_markers(tmp_path):
     assert identify(source)["status"] == "unsupported"
 
 
+@pytest.mark.parametrize("member", ["mimetype", "[Content_Types].xml"])
+def test_zip_method_is_checked_before_opening_declarations(tmp_path, monkeypatch, member):
+    source = tmp_path / "input"
+    with zipfile.ZipFile(source, "w", compression=zipfile.ZIP_BZIP2) as writer:
+        writer.writestr(member, b"synthetic declaration")
+        if member == "[Content_Types].xml":
+            writer.writestr("word/document.xml", b"fixture", compress_type=zipfile.ZIP_STORED)
+            writer.writestr("_rels/.rels", b"fixture", compress_type=zipfile.ZIP_STORED)
+
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("Identification opened a member with an unsupported ZIP method")
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", unexpected_open)
+    assert identify(source)["status"] == "unsupported"
+
+
 def test_archive_inputs_are_identified_by_content(tmp_path):
     path = tmp_path / "file.docx"
     for kind, raw in archive_inputs().items():

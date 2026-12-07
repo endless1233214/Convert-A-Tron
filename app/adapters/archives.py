@@ -160,7 +160,10 @@ def output_writer(file, kind, options):
                 info.create_system = 3
                 info.external_attr = (0o40755 << 16) | 0x10 if directory else 0o100644 << 16
                 info.compress_type = zipfile.ZIP_STORED if directory else method
-                info.compress_level = level
+                if hasattr(info, "compress_level"):
+                    info.compress_level = level
+                else:
+                    info._compresslevel = level  # CPython 3.12 has no public per-entry attribute.
                 info.file_size = size
                 with archive.open(info, "w") as sink:
                     yield sink
