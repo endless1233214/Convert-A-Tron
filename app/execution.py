@@ -13,6 +13,7 @@ from fastapi import HTTPException, Request
 
 from . import config
 from .jobs import Job
+from .supervision import GRACE_SECONDS, REAP_SECONDS, START_SECONDS, Outcome
 
 logger = logging.getLogger(__name__)
 APP_ROOT = Path(__file__).resolve().parent.parent
@@ -27,21 +28,54 @@ async def run_worker(job: Job, operation: str, extension: str, output: str) -> i
     env.update(HOME=str(job.path), TMPDIR=str(job.path), XDG_CONFIG_HOME=str(job.path / ".config"),
                XDG_CACHE_HOME=str(job.path / ".cache"), XDG_RUNTIME_DIR=str(job.path),
                SAL_USE_VCLPLUGIN="svp")
+    interrupted = False
     with anyio.CancelScope(shield=True):
-        process = await asyncio.create_subprocess_exec(
-            sys.executable, "-m", "app.worker", operation, str(job.path), extension, output, str(os.getpid()),
-            cwd=APP_ROOT, env=env, start_new_session=True, stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        spawn = asyncio.create_task(asyncio.create_subprocess_exec(
+            sys.executable, "-m", "app.supervision", str(os.getpid()), str(job.lock),
+            str(config.CONVERSION_TIMEOUT_SECONDS), operation, str(job.path), extension, output,
+            cwd=APP_ROOT, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
             pass_fds=(job.lock,),
-        )
+        ))
+        try:
+            process = await asyncio.shield(spawn)
+        except asyncio.CancelledError:
+            interrupted = True
+            process = await asyncio.shield(spawn)
+    grace = START_SECONDS + GRACE_SECONDS + REAP_SECONDS + 2
+
+    async def acknowledgement() -> int:
+        ack = await process.stdout.read()
+        status = await process.wait()
+        if status in tuple(Outcome) and status != Outcome.UNCERTAIN and ack == bytes([status]):
+            return status
+        raise RuntimeError("Conversion supervisor did not acknowledge descendant reaping")
+
+    receipt = asyncio.create_task(acknowledgement())
     try:
-        async with asyncio.timeout(config.CONVERSION_TIMEOUT_SECONDS):
-            return await process.wait()
-    finally:
-        with suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
+        if interrupted:
+            raise asyncio.CancelledError
+        with anyio.move_on_after(config.CONVERSION_TIMEOUT_SECONDS + grace) as deadline:
+            result = await asyncio.shield(receipt)
+        if deadline.cancel_called:
+            raise RuntimeError("Conversion supervisor exceeded its teardown deadline")
+        return result
+    except asyncio.CancelledError:
         with anyio.CancelScope(shield=True):
-            await process.wait()
+            with suppress(ConnectionError, RuntimeError):
+                process.stdin.write(b"C")
+            try:
+                with anyio.fail_after(grace):
+                    await asyncio.shield(receipt)
+            except Exception:
+                logger.critical("Unconfirmed cancellation teardown. Exiting the container service")
+                os._exit(70)
+        raise
+    except (OSError, RuntimeError):
+        logger.critical("Unconfirmed converter teardown. Exiting the container service")
+        os._exit(70)
+    finally:
+        process.stdin.close()
 
 
 @asynccontextmanager

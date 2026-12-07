@@ -16,7 +16,7 @@ from starlette.responses import JSONResponse
 
 from . import config
 
-UPLOAD_PATHS = {"/api/convert", "/api/strip-metadata", "/api/merge-pdf", "/api/pdf-to-images"}
+UPLOAD_PATHS = {"/api/convert", "/api/strip-metadata", "/api/merge-pdf"}
 JOB_NAME = re.compile(r"[a-f0-9]{32}")
 logger = logging.getLogger(__name__)
 

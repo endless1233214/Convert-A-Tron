@@ -47,7 +47,7 @@ def distro_ownership(libraries):
 
 def bundled_lib(wheels, name):
     items = [entry for wheel in wheels.values() for entry in wheel["objects"]
-             if re.fullmatch(rf"{name}(?:-[a-f0-9]+)?\.so(?:\..+)?", Path(entry["path"]).name)]
+             if re.fullmatch(rf"{name}(?:-[a-f0-9]+)?\.so(?:\..+)?", Path(entry["wheel_path"]).name)]
     if len(items) != 1:
         raise ValueError(f"Expected exactly one bundled {name} object")
     return items[0]
@@ -104,14 +104,12 @@ def main():
         ("openjpeg", "libopenjp2", "uclouvain", "openjpeg", feature["jpg_2000"]),
         ("littlecms", "liblcms2", "littlecms", "little_cms", lcms_version),
         ("libtiff", "libtiff", "libtiff", "libtiff", feature["libtiff"]),
-        ("freetype", "libfreetype", "freetype", "freetype", feature["freetype2"]),
         ("libxcb", "libxcb", "x", "libxcb", build_versions["libxcb"]),
     )
     components = [{"name": name, "vendor": vendor, "product": product, "version_reported": version,
                    "artifact": bundled_lib(wheels, lib), "linkage": "bundled-shared-elf"}
                   for name, lib, vendor, product, version in rules]
     for name, lib, vendor, symbol, args in (
-        ("libpng", "libpng16", "libpng", "png_get_libpng_ver", (None,)),
         ("xz", "liblzma", "tukaani", "lzma_version_string", ()),
         ("zstandard", "libzstd", "facebook", "ZSTD_versionString", ()),
         ("harfbuzz", "libharfbuzz", "harfbuzz", "hb_version_string", ()),
@@ -127,9 +125,22 @@ def main():
     brotli_version.restype = ctypes.c_uint32
     version = brotli_version()
     common = bundled_lib(wheels, "libbrotlicommon")
+    freetype = bundled_lib(wheels, "libfreetype")
+    png = bundled_lib(wheels, "libpng16")
+    ft_extension, = (item for item in wheels["Pillow"]["objects"] if Path(item["wheel_path"]).name.startswith("_imagingft."))
+    if (feature["freetype2"] != "2.15.0" or not Path(freetype["path"]).is_relative_to("/opt/parser-libs/lib")
+            or freetype["path"] not in {item["path"] for item in ft_extension["linked"].values()}):
+        raise ValueError("Unexpected Pillow FreeType runtime")
+    source = Path("/opt/parser-libs/share/freetype-source")
+    ft_provenance = {file.name: identity(file) for file in sorted(source.iterdir())}
+    if (ft_provenance["freetype-2.15.0.tar.xz"]["sha256"] != "93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5"
+            or "VALIDSIG E30674707856409FF1948010BE6C3AAC63AD8E3F " not in (source / "signature.status").read_text()):
+        raise ValueError("Missing authenticated FreeType source evidence")
+    components.append({"name": "freetype", "vendor": "freetype", "product": "freetype",
+                       "version_reported": feature["freetype2"], "artifact": freetype, "linkage": "signed-source"})
     brotli_paths = {brotli["path"], common["path"]}
     brotli_owners = distro_ownership(brotli_paths)
-    linked_freetype = {item["path"] for item in bundled_lib(wheels, "libfreetype")["linked"].values()}
+    linked_freetype = {item["path"] for item in freetype["linked"].values()}
     if not brotli_paths <= linked_freetype or set(brotli_owners) != brotli_paths:
         raise ValueError("Pillow FreeType does not load both Ubuntu Brotli libraries")
     for item in brotli_owners.values():
@@ -138,6 +149,16 @@ def main():
         subprocess.run(["dpkg", "--compare-versions", item["version"], "ge", "1.2.0-3ubuntu0.1"], check=True)
     brotli_evidence = {"api_version": f"{version >> 24}.{(version >> 12) & 0xfff}.{version & 0xfff}",
                        "decoder": brotli, "common": common, "distribution_packages": brotli_owners}
+    png_owner = distro_ownership({png["path"]})[png["path"]]
+    if png["path"] not in linked_freetype or png_owner["package"].split(":")[0] != "libpng16-16t64":
+        raise ValueError("Pillow FreeType does not load the Ubuntu libpng")
+    subprocess.run(["dpkg", "--compare-versions", png_owner["version"], "ge", "1.6.57-1ubuntu0.1"], check=True)
+    png_evidence = {"artifact": png, "package": png_owner, "api_version": exported_string(png, "png_get_libpng_ver", None)}
+    mapped = {fields[5] for line in Path("/proc/self/maps").read_text().splitlines()
+              if len(fields := line.split(maxsplit=5)) == 6 and fields[5].startswith("/")}
+    parser_mappings = {freetype["path"], png["path"]} | brotli_paths
+    if not parser_mappings <= mapped:
+        raise ValueError("Loaded parser mappings do not match the verified library files")
 
     avif = bundled_lib(wheels, "libavif")
     codec_versions = ctypes.CDLL(avif["path"]).avifCodecVersions
@@ -160,11 +181,20 @@ def main():
         components.append({"name": "zlib-ng", "vendor": "zlib-ng", "product": "zlib-ng", "version_reported": version,
                            "artifact": imaging, "linkage": "Pillow-compiled-feature"})
 
-    engines = {}
-    for name in ("/opt/ffmpeg/bin/ffmpeg", "/opt/ffmpeg/bin/ffprobe", "/usr/bin/pdftoppm", "/usr/bin/pdfsig",
+    poppler_commands = ("/usr/bin/pdftoppm", "/usr/bin/pdfsig", "/usr/lib/libreoffice/program/xpdfimport")
+    base_engines = ("/opt/ffmpeg/bin/ffmpeg", "/opt/ffmpeg/bin/ffprobe",
                  "/usr/lib/libreoffice/program/soffice.bin", "/usr/lib/libreoffice/program/libmergedlo.so",
-                 "/usr/lib/libreoffice/program/xpdfimport", "/usr/lib/libreoffice/program/libpdfimportlo.so",
-                 "/usr/lib/libreoffice/program/libpdfiumlo.so", "/usr/lib/libreoffice/program/libpdffilterlo.so"):
+                 "/usr/lib/libreoffice/program/libpdfimportlo.so", "/usr/lib/libreoffice/program/libpdfiumlo.so",
+                 "/usr/lib/libreoffice/program/libpdffilterlo.so")
+    pdf_profile = os.environ["CANDIDATE_PDF_PROFILE"]
+    if pdf_profile not in {"restricted", "full"}:
+        raise ValueError("Unknown PDF evidence profile")
+    if pdf_profile == "restricted":
+        library_paths = sorted(path for path in Path("/usr/lib").glob("*/libpoppler*.so*") if path.exists() or path.is_symlink())
+        if library_paths or any(os.path.lexists(command) for command in poppler_commands):
+            raise ValueError("Restricted image contains a Poppler library or command")
+    engines = {}
+    for name in base_engines + (poppler_commands if pdf_profile == "full" else ()):
         path = Path(name).resolve(strict=True)
         engines[name] = identity(path) | {"linked": linkage(path)}
     binaries = command("dpkg-query", "-W", "-f=${db:Status-Abbrev}\t${binary:Package}\t${source:Package}\t${Version}\n")
@@ -176,7 +206,7 @@ def main():
               "libxml2-16": "2.15.2+dfsg-0.1ubuntu0.3", "libaom3": "3.13.1-2ubuntu0.1"}
     for pkg in packages:
         floor = {"util-linux": "2.41.3-3ubuntu2.4", "perl": "5.40.1-7ubuntu0.5"}.get(pkg["source"])
-        if floor:
+        if floor and pdf_profile == "restricted":
             subprocess.run(["dpkg", "--compare-versions", pkg["version"], "ge", floor], check=True)
     for package, floor in floors.items():
         subprocess.run(["dpkg", "--compare-versions", resolved[package], "ge", floor], check=True)
@@ -192,6 +222,8 @@ def main():
                       "os_packages": packages, "engine_paths": engines, "system_linkage": distro_ownership(system_paths),
                       "wheel_objects": wheels, "pillow_features": feature, "pillow_build_sboms": sboms,
                       "heif": heif, "avif_backends": backends, "brotli": brotli_evidence,
+                      "png": png_evidence, "freetype_source": ft_provenance, "pdf_profile": pdf_profile,
+                      "parser_mappings": sorted(parser_mappings),
                       "native_components": components}, indent=2))
 
 

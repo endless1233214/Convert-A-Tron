@@ -25,7 +25,8 @@
     <div class="catalog">$format_sections</div>
 
     <section class="format-section" id="pdf-tools">
-      <div class="section-heading"><h2>PDF & privacy tools</h2><span>3 tools</span></div>
+      <div class="section-heading"><h2>PDF & privacy tools</h2><span>2 tools</span></div>
+      <p>PDF to PNG is temporarily unavailable in this security maintenance build.</p>
       <div class="tool-grid">
         <form class="card" data-endpoint="/api/strip-metadata">
           <h3>Remove image metadata</h3><p>Create a clean copy without EXIF or GPS metadata.</p>
@@ -36,11 +37,6 @@
           <h3>Merge PDFs</h3><p>Combine PDF files in the order you select them.</p>
           <input type="file" name="files" accept="application/pdf" multiple required>
           <button>Merge & download</button><div class="status" aria-live="polite"></div>
-        </form>
-        <form class="card" data-endpoint="/api/pdf-to-images">
-          <h3>PDF to PNG</h3><p>Download every PDF page as PNG files in a ZIP archive.</p>
-          <input type="file" name="file" accept="application/pdf" required>
-          <button>Convert & download</button><div class="status" aria-live="polite"></div>
         </form>
       </div>
     </section>

@@ -76,6 +76,10 @@ def inspect_package(archive: ZipFile, *, odf: bool) -> tuple[dict[str, str], boo
                 or entry.compress_type not in {0, 8} or path_is_active(name)):
             raise UnsupportedOffice("Unsupported Office package part")
         if not name.lower().endswith((".xml", ".rels", ".vml", ".svg")):
+            if not entry.is_dir():
+                with archive.open(entry) as stream:
+                    if name.casefold().endswith(".pdf") or b"%PDF-" in stream.read(1024):
+                        raise UnsupportedOffice("Embedded PDF is unavailable in this maintenance build")
             continue
         if entry.file_size > MAX_DOCUMENT_XML:
             raise UnsupportedOffice("Office XML part exceeds its limit")
