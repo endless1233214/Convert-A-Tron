@@ -1,14 +1,14 @@
 #!/bin/sh
 set -eu
 candidate=$1
-# Platform manifests in the previous public release's OCI index.
 case "$2" in
-    amd64) previous=8fef80c654f8bed11b100f1b2dc0fa5d377c16a6fa1df17f12e1e85659911560 ;;
-    arm64) previous=ffb6e92e06baa4ee0b18a61038c8a3fc243be57faef23adfbee9e34ea9f11eb4 ;;
+    amd64|arm64) arch=$2 ;;
     *) echo "Unsupported rollback test platform" >&2; exit 2 ;;
 esac
-baseline="ghcr.io/endless1233214/convert-a-tron@sha256:$previous"
+test "$(docker image inspect --format '{{.Architecture}}' "$candidate")" = "$arch"
+baseline="convert-a-tron:rollback-fixture-$arch"
 selected=$baseline
+stopped=
 
 compose() {
     CONVERT_A_TRON_IMAGE="$selected" docker compose --project-name cat-rollback-qualification \
@@ -17,6 +17,9 @@ compose() {
 
 cleanup() {
     compose down --volumes >/dev/null 2>&1 || true
+    if [ -n "$stopped" ]; then
+        docker rm "$stopped" >/dev/null 2>&1 || true
+    fi
 }
 trap cleanup EXIT
 
@@ -53,7 +56,14 @@ assert Path("/data/rollback-qualification").read_text() == "disposable volume ma
 '
 }
 
-docker pull "$baseline"
+# Create a distinct local manifest with the same qualified runtime. This exercises
+# Compose rollback and volume retention without starting an affected public build.
+stopped=$(docker create --network none "$candidate")
+docker commit --change 'LABEL org.opencontainers.image.title="Convert-A-Tron rollback fixture"' "$stopped" "$baseline" > /dev/null
+fixture_digest=$(docker image inspect --format '{{.Descriptor.Digest}}' "$baseline")
+candidate_digest=$(docker image inspect --format '{{.Descriptor.Digest}}' "$candidate")
+test -n "$fixture_digest"
+test "$fixture_digest" != "$candidate_digest"
 switch_to "$baseline"
 compose exec -T convert-a-tron python -c '
 from pathlib import Path
@@ -63,4 +73,4 @@ switch_to "$candidate"
 check_volume
 switch_to "$baseline"
 check_volume
-echo "PASS disposable Compose rollout and rollback by image identity with a retained test volume"
+echo "PASS disposable Compose rollout and rollback by local manifest identity with a retained test volume"
