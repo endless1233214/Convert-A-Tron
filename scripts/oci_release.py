@@ -79,21 +79,25 @@ def validate_scan(scan: dict, config_digest: str, *, require_native: bool = Fals
                     f"HIGH/CRITICAL native finding: {finding['vulnerability']['id']}")
 
 
+def validate_native_evidence(bundle: Path, arch: str, revision: str, image_digest: str, config_digest: str) -> None:
+    inventory = read_json(bundle / "native-inventory.json")
+    require(inventory["revision"] == revision and inventory["manifest"] == image_digest
+            and inventory["config"] == config_digest
+            and inventory["machine"] == {"amd64": "x86_64", "arm64": "aarch64"}[arch],
+            "Native inventory is from another image")
+    regression = (bundle / "regression.txt").read_text().splitlines()
+    required = ("native-inventory.json", "office-inventory.json", "ffmpeg-runtime.json",
+                "native-components.cdx.json", "python-audit.json", "python-audit-osv.json")
+    for name in required:
+        digest = file_hash(bundle / name).removeprefix("sha256:")
+        require(f"{digest}  evidence/{name}" in regression, f"Unbound qualification report: {name}")
+
+
 def certify(bundle: Path, layout: Path, arch: str, revision: str, *, require_native: bool = False) -> None:
     descriptor, manifest = candidate(layout, arch, revision)
     validate_scan(read_json(bundle / "scan.json"), manifest["config"]["digest"], require_native=require_native)
     if require_native:
-        inventory = read_json(bundle / "native-inventory.json")
-        require(inventory["revision"] == revision and inventory["manifest"] == descriptor["digest"]
-                and inventory["config"] == manifest["config"]["digest"]
-                and inventory["machine"] == {"amd64": "x86_64", "arm64": "aarch64"}[arch],
-                "Native inventory is from another image")
-        regression = (bundle / "regression.txt").read_text()
-        required = ("native-inventory.json", "office-inventory.json", "ffmpeg-runtime.json",
-                    "native-components.cdx.json", "python-audit.json", "python-audit-osv.json")
-        for name in required:
-            digest = file_hash(bundle / name).removeprefix("sha256:")
-            require(f"{digest}  evidence/{name}" in regression.splitlines(), f"Unbound qualification report: {name}")
+        validate_native_evidence(bundle, arch, revision, descriptor["digest"], manifest["config"]["digest"])
 
     sbom = read_json(bundle / "sbom.cdx.json")
     require(sbom["bomFormat"] == "CycloneDX" and bool(sbom["components"]), "Missing image SBOM contents")
@@ -112,7 +116,8 @@ def certify(bundle: Path, layout: Path, arch: str, revision: str, *, require_nat
     print(f"Verified linux/{arch} {descriptor['digest']} from {revision}")
 
 
-def assemble(root: Path, destination: Path, revision: str, reports: Path | None = None) -> None:
+def assemble(root: Path, destination: Path, revision: str, reports: Path | None = None, *, require_native: bool = False) -> None:
+    require(not require_native or reports is not None, "Separate native qualification reports are required")
     destination.mkdir()
     blobs = destination / "blobs" / "sha256"
     blobs.mkdir(parents=True)
@@ -131,13 +136,15 @@ def assemble(root: Path, destination: Path, revision: str, reports: Path | None 
             for name in (expected_files - {"candidate.oci.tar"}) | {"qualification.json"}:
                 require(file_hash(bundle / name) == file_hash(report / name),
                         f"Image bundle differs from the separately retained report: {arch}/{name}")
+            if require_native:
+                validate_native_evidence(report, arch, revision, record["image_digest"], record["config_digest"])
         layout = root / f"layout-{arch}"
         with tarfile.open(bundle / "candidate.oci.tar") as archive:
             archive.extractall(layout, filter="data")
         descriptor, manifest = candidate(layout, arch, revision)
         require(descriptor["digest"] == record["image_digest"] and
                 manifest["config"]["digest"] == record["config_digest"], "Unqualified OCI artifact")
-        validate_scan(read_json(bundle / "scan.json"), record["config_digest"])
+        validate_scan(read_json(bundle / "scan.json"), record["config_digest"], require_native=require_native)
         for entry in (descriptor, manifest["config"], *manifest["layers"]):
             source = read_blob(layout, entry)
             target = blobs / source.name
@@ -169,9 +176,9 @@ def main() -> None:
         cmd.add_argument("bundle", type=Path)
         cmd.add_argument("layout", type=Path)
         cmd.add_argument("revision")
+        cmd.add_argument("--require-native", action="store_true")
         if command == "certify":
             cmd.add_argument("arch", choices=ARCHES)
-            cmd.add_argument("--require-native", action="store_true")
         else:
             cmd.add_argument("--reports", type=Path)
     args = parser.parse_args()
@@ -179,7 +186,7 @@ def main() -> None:
     if args.command == "certify":
         certify(args.bundle, args.layout, args.arch, args.revision, require_native=args.require_native)
     else:
-        assemble(args.bundle, args.layout, args.revision, args.reports)
+        assemble(args.bundle, args.layout, args.revision, args.reports, require_native=args.require_native)
 
 
 if __name__ == "__main__":

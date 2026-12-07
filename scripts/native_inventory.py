@@ -67,9 +67,20 @@ def wheel_objects(package):
         if not re.search(r"\.so(?:\.|$)", file.name):
             continue
         item = identity(Path(wheel.locate_file(file)))
+        item["wheel_path"] = str(wheel.locate_file(file))
         item["linked"] = linkage(Path(item["path"]))
         objects.append(item)
     return {"version": wheel.version, "objects": objects}
+
+
+def pillow_build_sboms():
+    wheel = distribution("Pillow")
+    sboms = {}
+    for file in wheel.files:
+        if file.parent.name == "sboms" and file.suffix == ".json":
+            path = Path(wheel.locate_file(file))
+            sboms[file.name] = {"artifact": identity(path), "document": json.loads(path.read_text())}
+    return sboms
 
 
 def main():
@@ -77,6 +88,12 @@ def main():
                                                       "uvloop", "httptools", "websockets", "watchfiles")}
     heif = libheif_info()
     feature = {name: features.version(name) for name in features.get_supported()}
+    sboms = pillow_build_sboms()
+    pillow_sbom = sboms[f'pillow-{wheels["Pillow"]["version"]}.cdx.json']["document"]
+    build_versions = {item["name"]: item.get("version") for item in pillow_sbom["components"]}
+    lcms_version = build_versions["Little CMS 2"]
+    if lcms_version != feature["littlecms2"] and not lcms_version.startswith(feature["littlecms2"] + "."):
+        raise ValueError("Little CMS build and runtime versions disagree")
     rules = (
         ("libheif", "libheif", "struktur", "libheif", heif["libheif"]),
         ("libde265", "libde265", "struktur", "libde265", heif["decoders"]["libde265"]),
@@ -85,9 +102,10 @@ def main():
         ("libwebp", "libwebp", "google", "libwebp", feature["webp"]),
         ("libjpeg-turbo", "libjpeg", "libjpeg-turbo", "libjpeg-turbo", feature["libjpeg_turbo"]),
         ("openjpeg", "libopenjp2", "uclouvain", "openjpeg", feature["jpg_2000"]),
-        ("littlecms", "liblcms2", "littlecms", "little_cms", feature["littlecms2"]),
+        ("littlecms", "liblcms2", "littlecms", "little_cms", lcms_version),
         ("libtiff", "libtiff", "libtiff", "libtiff", feature["libtiff"]),
         ("freetype", "libfreetype", "freetype", "freetype", feature["freetype2"]),
+        ("libxcb", "libxcb", "x", "libxcb", build_versions["libxcb"]),
     )
     components = [{"name": name, "vendor": vendor, "product": product, "version_reported": version,
                    "artifact": bundled_lib(wheels, lib), "linkage": "bundled-shared-elf"}
@@ -102,6 +120,24 @@ def main():
         components.append({"name": name, "vendor": vendor, "product": name,
                            "version_reported": exported_string(artifact, symbol, *args),
                            "artifact": artifact, "linkage": "bundled-shared-elf"})
+
+    brotli = bundled_lib(wheels, "libbrotlidec")
+    brotli_version = ctypes.CDLL(brotli["path"]).BrotliDecoderVersion
+    brotli_version.argtypes = []
+    brotli_version.restype = ctypes.c_uint32
+    version = brotli_version()
+    common = bundled_lib(wheels, "libbrotlicommon")
+    brotli_paths = {brotli["path"], common["path"]}
+    brotli_owners = distro_ownership(brotli_paths)
+    linked_freetype = {item["path"] for item in bundled_lib(wheels, "libfreetype")["linked"].values()}
+    if not brotli_paths <= linked_freetype or set(brotli_owners) != brotli_paths:
+        raise ValueError("Pillow FreeType does not load both Ubuntu Brotli libraries")
+    for item in brotli_owners.values():
+        if item["package"].split(":")[0] != "libbrotli1":
+            raise ValueError("Unexpected package owns a Brotli library")
+        subprocess.run(["dpkg", "--compare-versions", item["version"], "ge", "1.2.0-3ubuntu0.1"], check=True)
+    brotli_evidence = {"api_version": f"{version >> 24}.{(version >> 12) & 0xfff}.{version & 0xfff}",
+                       "decoder": brotli, "common": common, "distribution_packages": brotli_owners}
 
     avif = bundled_lib(wheels, "libavif")
     codec_versions = ctypes.CDLL(avif["path"]).avifCodecVersions
@@ -154,7 +190,8 @@ def main():
                       "config": os.environ["CANDIDATE_CONFIG"], "machine": platform.machine(), "python": python,
                       "python_compatibility": Path("/opt/venv/dependency-check.txt").read_text().strip(),
                       "os_packages": packages, "engine_paths": engines, "system_linkage": distro_ownership(system_paths),
-                      "wheel_objects": wheels, "pillow_features": feature, "heif": heif, "avif_backends": backends,
+                      "wheel_objects": wheels, "pillow_features": feature, "pillow_build_sboms": sboms,
+                      "heif": heif, "avif_backends": backends, "brotli": brotli_evidence,
                       "native_components": components}, indent=2))
 
 

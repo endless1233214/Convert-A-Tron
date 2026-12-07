@@ -245,7 +245,7 @@ jobs:
           sudo apt-get install -y skopeo
           python -m pip install --disable-pip-version-check pyyaml==6.0.4
           revision=$(git rev-parse HEAD)
-          python scripts/oci_release.py assemble candidates rehearsal-layout "$revision" --reports reports
+          python scripts/oci_release.py assemble candidates rehearsal-layout "$revision" --reports reports --require-native
           bash scripts/test_registry.sh rehearsal-layout "$revision" "$ARCH" | tee registry-rehearsal.txt
       - name: Retain rehearsal evidence
         if: ${{ !cancelled() }}
@@ -297,7 +297,7 @@ jobs:
           path: reports
           digest-mismatch: error
       - name: Verify both bundles and assemble the OCI index
-        run: python scripts/oci_release.py assemble candidates release-layout "$GITHUB_SHA" --reports reports
+        run: python scripts/oci_release.py assemble candidates release-layout "$GITHUB_SHA" --reports reports --require-native
       - name: Transfer without rebuilding
         env:
           RELEASE_VERSION: ${{ inputs.version }}

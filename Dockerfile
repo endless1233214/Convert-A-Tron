@@ -22,7 +22,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 python3-venv libseccomp2 tini \
     libaom3 libdav1d7 libmp3lame0 libvorbisenc2 libopus0 libx264-165 libvpx12 \
-    libx265-215 libopenjp2-7 libwebpmux3 libwebp7 \
+    libx265-215 libopenjp2-7 libwebpmux3 libwebp7 libbrotli1 \
     libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress \
     poppler-utils ca-certificates fonts-dejavu-core \
     && dpkg-query -W -f='${db:Status-Abbrev}\t${binary:Package}\t${source:Package}\n' \
@@ -34,9 +34,11 @@ COPY --from=ffmpeg-build /opt/ffmpeg /opt/ffmpeg
 RUN ln -s /opt/ffmpeg/bin/ffmpeg /opt/ffmpeg/bin/ffprobe /usr/bin/
 WORKDIR /app
 COPY requirements.txt requirements.lock .
+COPY scripts/link_pillow_brotli.py /usr/local/src/
 RUN python3 -m venv /opt/venv \
     && pip install --no-cache-dir --upgrade pip==26.3 \
     && pip install --no-cache-dir -r requirements.txt -c requirements.lock \
+    && python /usr/local/src/link_pillow_brotli.py \
     && pip check > /opt/venv/dependency-check.txt \
     && pip uninstall --yes pip
 COPY app ./app
