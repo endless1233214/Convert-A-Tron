@@ -275,10 +275,8 @@ from tempfile import mkdtemp
 from app.isolation import configure_worker
 
 job = Path(mkdtemp(prefix="qualification-isolation-"))
-script = job / "probe.py"
-script.write_text(sys.argv[1])
 configure_worker(job)
-subprocess.run([sys.executable, str(script), *sys.argv[2:]], check=True)
+subprocess.run([sys.executable, "-c", sys.argv[1], *sys.argv[2:]], check=True)
 """
         check = subprocess.run(["docker", "exec", CONTAINER, "python", "-c", parent, child,
                                 f"{target}/child", outside], capture_output=True, text=True, timeout=15)

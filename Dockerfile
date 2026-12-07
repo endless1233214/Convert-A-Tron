@@ -45,7 +45,7 @@ COPY --from=freetype-build /opt/parser-libs/lib/libfreetype.so.6* /opt/parser-li
 COPY --from=freetype-build /opt/parser-libs/share/freetype-source /opt/parser-libs/share/freetype-source
 RUN ln -s /opt/ffmpeg/bin/ffmpeg /opt/ffmpeg/bin/ffprobe /usr/bin/
 WORKDIR /app
-COPY requirements.txt requirements.lock .
+COPY requirements.txt requirements.lock ./
 COPY scripts/link_pillow_libraries.py /usr/local/src/
 RUN python3 -m venv /opt/venv \
     && pip install --no-cache-dir --upgrade pip==26.3 \
