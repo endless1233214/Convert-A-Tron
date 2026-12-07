@@ -5,6 +5,7 @@ import io
 import re
 import secrets
 import subprocess
+import time
 import uuid
 import wave
 
@@ -245,15 +246,27 @@ def exercise_browser(image, origin, restart, proxy, engine):
         expect(row('progress.mkv').get_by_role('link')).to_have_count(0)
 
         # Four stale HTTP-only cookies previously blocked enrollment indefinitely.
+        def wait_for_session_cookies(expected_names):
+            deadline = time.monotonic() + 5
+            while True:
+                cookies = anonymous.cookies(origin)
+                if {cookie['name'] for cookie in cookies} == expected_names and len(cookies) == len(expected_names):
+                    return cookies
+                if time.monotonic() >= deadline:
+                    raise AssertionError(f'Expected {len(expected_names)} session cookies, found {len(cookies)}')
+                outsider.wait_for_timeout(50)
+
         anonymous.add_cookies([
             {'name': '__Host-catq-' + uuid.uuid4().hex, 'value': secrets.token_urlsafe(32), 'url': origin + '/',
              'httpOnly': True, 'sameSite': 'Strict', 'secure': True}
             for _ in range(4)
         ])
-        outsider.reload()
+        with outsider.expect_response(lambda response: response.request.method == 'GET'
+                                      and response.url.endswith('/api/queue/sessions')) as pruned:
+            outsider.reload()
+        assert pruned.value.ok and pruned.value.json()['owners'] == []
         expect(outsider.locator('#history-empty')).to_be_visible()
-        assert outsider.evaluate("() => fetch('/api/queue/sessions').then(r => r.ok)")
-        assert not anonymous.cookies(origin)
+        wait_for_session_cookies(set())
         drop = outsider.evaluate_handle("""() => {
             const data = new DataTransfer();
             data.items.add(new File(['unknown'], 'dropped.bin'));
@@ -261,9 +274,13 @@ def exercise_browser(image, origin, restart, proxy, engine):
         }""")
         outsider.locator('#batch-upload').dispatch_event('drop', {'dataTransfer': drop})
         expect(outsider.locator('#batch-staged')).to_contain_text('dropped.bin')
-        outsider.get_by_role('button', name='Upload and identify').click()
+        with outsider.expect_response(lambda response: response.request.method == 'POST'
+                                      and response.url.endswith('/api/queue/sessions')) as enrolled:
+            outsider.get_by_role('button', name='Upload and identify').click()
+        assert enrolled.value.status == 201
         state('dropped.bin', 'Failed', outsider)
-        assert len(anonymous.cookies()) == 1 and anonymous.cookies()[0]['httpOnly']
+        cookie, = wait_for_session_cookies({'__Host-catq-' + enrolled.value.json()['owner']})
+        assert cookie['httpOnly'] and cookie['secure']
         assert outsider.evaluate('localStorage.length + sessionStorage.length') == 0
         outsider.set_viewport_size({'width': 390, 'height': 840})
         assert outsider.evaluate('document.documentElement.scrollWidth <= innerWidth')
