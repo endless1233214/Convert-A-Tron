@@ -221,14 +221,45 @@ HTTPServer(("127.0.0.1", 18081), Probe).serve_forever()
                 time.sleep(0.1)
         else:
             pytest.fail("Could not reach the local canary from the unfiltered process")
-        # Exercise policy inheritance in a child as well as setup in the parent.
-        docker("python", "-c",
-               'from app.isolation import configure_worker; import pathlib, subprocess, sys; '
-               'job = pathlib.Path("/tmp/qualification-isolation"); job.mkdir(mode=0o700); configure_worker(job); '
-               'assert subprocess.run([sys.executable, "-c", sys.argv[1]], capture_output=True).returncode != 0; '
-               'assert subprocess.run([sys.executable, "-c", "open(\"/tmp/qualification-fixtures/sample.docx\", \"rb\")"], '
-               'capture_output=True).returncode != 0',
-               f'import urllib.request; urllib.request.urlopen("{target}/child", timeout=1)')
+        # Check the exact kernel denials in a child that inherits the worker policy.
+        outside = f"{FIXTURES}/sample.docx"
+        assert load("sample.docx")
+        child = """
+import errno
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+try:
+    urllib.request.urlopen(sys.argv[1], timeout=1)
+except urllib.error.URLError as exc:
+    assert isinstance(exc.reason, PermissionError) and exc.reason.errno == errno.EPERM, exc
+else:
+    raise AssertionError("Worker child reached the HTTP canary")
+try:
+    Path(sys.argv[2]).read_bytes()
+except PermissionError as exc:
+    assert exc.errno == errno.EACCES, exc
+else:
+    raise AssertionError("Worker child read a file from outside its job directory")
+"""
+        parent = """
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import mkdtemp
+from app.isolation import configure_worker
+
+job = Path(mkdtemp(prefix="qualification-isolation-"))
+script = job / "probe.py"
+script.write_text(sys.argv[1])
+configure_worker(job)
+subprocess.run([sys.executable, str(script), *sys.argv[2:]], check=True)
+"""
+        check = subprocess.run(["docker", "exec", CONTAINER, "python", "-c", parent, child,
+                                f"{target}/child", outside], capture_output=True, text=True, timeout=15)
+        assert check.returncode == 0, check.stderr
         linked = make_document("odt", external=(
             '<text:p><draw:frame svg:width="1cm" svg:height="1cm">'
             f'<draw:image xlink:href="{target}/document" xlink:type="simple"/>'

@@ -98,8 +98,12 @@ jobs:
           docker run -i --rm --pull never --network none -e CANDIDATE_REVISION="$(git rev-parse HEAD)" \
             --entrypoint python "$candidate" - < scripts/office_inventory.py > evidence/office-inventory.json
           jq -r '.python[] | "\(.name)==\(.version)"' evidence/native-inventory.json > evidence/installed-python.txt
-          diff -u requirements.lock evidence/installed-python.txt
+          LC_ALL=C sort requirements.lock > "$RUNNER_TEMP/expected-python.txt"
+          LC_ALL=C sort -o evidence/installed-python.txt evidence/installed-python.txt
+          diff -u "$RUNNER_TEMP/expected-python.txt" evidence/installed-python.txt
           jq -e '.python_compatibility == "No broken requirements found."' evidence/native-inventory.json >/dev/null
+          python scripts/native_component_sbom.py evidence/ffmpeg-runtime.json evidence/native-inventory.json \
+            > evidence/native-components.cdx.json
 
       - name: Set up Trivy
         uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
@@ -120,8 +124,6 @@ jobs:
           jq 'del(.Results[]?.Secrets[]?.Match, .Results[]?.Secrets[]?.Code)' \
             "$RUNNER_TEMP/scan-raw.json" > evidence/scan.json
           trivy --cache-dir "$cache" image --format cyclonedx --output "$RUNNER_TEMP/sbom.cdx.json" --input candidate-layout
-          python scripts/native_component_sbom.py evidence/ffmpeg-runtime.json evidence/native-inventory.json \
-            > evidence/native-components.cdx.json
           jq --slurpfile native evidence/native-components.cdx.json '
             .components += $native[0].components |
             .metadata.component["bom-ref"] as $root |
