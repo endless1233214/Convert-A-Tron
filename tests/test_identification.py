@@ -11,7 +11,9 @@ from PIL import Image
 from pypdf import PdfWriter
 
 from app import config, main, uploads
-from app.adapters.identification import MAX_ZIP_ENTRIES, identify
+from app.adapters.archive_zip import MAX_ZIP_ENTRIES
+from app.adapters.identification import identify
+from app.archive_formats import ARCHIVES
 from app.formats import FORMAT_SPECS
 from app.media_formats import MEDIA
 from app.image_formats import ADVANCED_IMAGES
@@ -57,7 +59,9 @@ def test_graph_preserves_baseline_and_covers_distinct_image_pairs():
     actual = {(edge.source, edge.destination) for edge in DIRECT_EDGES}
     assert len(image_ids) == 16 and len(baseline) == 54
     assert baseline <= actual
-    assert sum(source not in image_ids and source not in MEDIA for source, _ in actual) == 34
+    assert sum(source not in image_ids and source not in MEDIA and source not in ARCHIVES
+               for source, _ in actual) == 34
+    assert sum(source in ARCHIVES for source, _ in actual) == 26
     legacy_audio = {"aac", "flac", "m4a", "mp3", "ogg", "wav"}
     legacy_video = {"avi", "mkv", "mov", "mp4", "webm"}
     assert {(source, target) for source in legacy_audio for target in legacy_audio - {source}} <= actual
@@ -67,7 +71,7 @@ def test_graph_preserves_baseline_and_covers_distinct_image_pairs():
     assert {(source, output) for source, output in actual if source in image_ids} == {
         (source, output) for source in image_ids for output in image_ids if source != output or source == "tiff"
     }
-    assert len({edge.id for edge in DIRECT_EDGES}) == len(DIRECT_EDGES) == 529
+    assert len({edge.id for edge in DIRECT_EDGES}) == len(DIRECT_EDGES) == 555
     assert all(edge.fidelity for edge in DIRECT_EDGES)
 
 
@@ -152,7 +156,7 @@ def test_quota_error_releases_slot_and_partial_file(client, monkeypatch):
 @pytest.mark.parametrize("content,expected", [
     (b"unknown bytes", "unknown"),
     (b"\x89PNG\r\n\x1a\n", "malformed"),
-    (zip_bytes("image.jpg"), "unsupported"),
+    (zip_bytes("[Content_Types].xml"), "unsupported"),
     (zip_bytes("xl/workbook.xml", "word/document.xml"), "ambiguous"),
     (zip_bytes(*[f"{i}/empty" for i in range(MAX_ZIP_ENTRIES + 1)]), "malformed"),
 ])

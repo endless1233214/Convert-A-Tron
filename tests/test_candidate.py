@@ -16,7 +16,9 @@ from PIL import Image
 from pillow_heif import from_pillow
 from pypdf import PdfReader, PdfWriter
 
+from app.archive_formats import ARCHIVES
 from app.image_formats import ADVANCED_IMAGES
+from archive_fixtures import archive_inputs, check_archive_output, invalid_archives
 from app.office_formats import OFFICE_FORMATS
 from app.registry import DIRECT_EDGES
 from media_fixtures import check_media_output, check_media_settings, media_inputs
@@ -67,7 +69,7 @@ def convert(name, contents, output):
 @pytest.fixture(scope="session")
 def fixtures():
     docker("mkdir", "-p", FIXTURES)
-    data = {}
+    data = archive_inputs()
     image = Image.new("RGB", (64, 48), (24, 160, 72))
     formats = {"jpg": "JPEG", "tiff": "TIFF"}
     for slug in (kind for kind in IMAGE_OUTPUTS if kind not in ADVANCED_IMAGES):
@@ -102,6 +104,8 @@ def test_every_direct_pair(fixtures, edge):
     result = convert(f"sample.{spec.extensions[0]}", fixtures[spec.slug], output)
     if spec.category == "Images":
         check_image_output(result, spec.slug, output)
+    elif output in ARCHIVES:
+        check_archive_output(result, output)
     elif output == "pdf":
         check_office_pdf(result, OFFICE_FORMATS[spec.slug].family)
     elif output in OFFICE_FORMATS:
@@ -114,6 +118,40 @@ def test_every_direct_pair(fixtures, edge):
     else:
         save(f"checked.{output}", result)
         check_media_output(docker, f"{FIXTURES}/checked.{output}", output)
+
+
+def test_archive_http_policy_and_typed_options():
+    from app.archive_formats import output_suffix
+
+    inputs = archive_inputs()
+    with httpx.Client(base_url=BASE_URL, timeout=30) as client:
+        for name, (source, data) in invalid_archives().items():
+            target = next(kind for kind, spec in ARCHIVES.items() if
+                          kind != source and spec.stream == ARCHIVES[source].stream)
+            response = client.post("/api/convert", files={"file": (f"{name}.bin", data)},
+                                   data={"output_format": target})
+            assert response.status_code == 422, (name, response.text)
+            assert "content-disposition" not in response.headers
+        found = client.post("/api/identify", files={"file": ("bundle.TAR.GZ", inputs["tgz"], "image/png")}).json()
+        assert found["format"] == "tgz" and found["warning"] is None
+        edge = next(item for item in found["options"] if item["destination"] == "zip")
+        assert edge["archive_settings"]["compression_method"]["choices"] == ["deflate", "store"]
+        for options in ({"compression_level": True}, {"compression_level": "3"},
+                        {"compression_method": "store", "compression_level": 3}):
+            rejected = client.post("/api/staged/convert", data={"upload_token": found["upload_token"], "output": "zip",
+                                   "options": json.dumps(options)})
+            assert rejected.status_code == 400
+        response = client.post("/api/staged/convert", data={"upload_token": found["upload_token"], "output": "zip",
+                               "options": '{"compression_method":"store"}'})
+        assert response.status_code == 200 and 'filename="bundle.zip"' in response.headers["content-disposition"]
+        check_archive_output(response.content, "zip", method=zipfile.ZIP_STORED)
+        for target in ("tbz2", "txz"):
+            response = client.post("/api/convert", files={"file": ("bundle.TAR.GZ", inputs["tgz"])},
+                                   data={"output_format": output_suffix(target)},
+                                   headers={"X-Conversion-Options": '{"compression_level":1}'})
+            assert response.status_code == 200
+            assert f'bundle.{output_suffix(target)}' in response.headers["content-disposition"]
+            check_archive_output(response.content, target)
 
 
 def test_media_options_and_tracks(fixtures):

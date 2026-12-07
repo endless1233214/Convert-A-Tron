@@ -21,6 +21,7 @@ from threading import Event
 
 from . import config
 from .image_options import parse_options
+from .archive_formats import split_compound_suffix
 from .registry import EDGES_BY_ID, name_hint, options_for, public_edge
 
 from .queue_storage import DB_PAGES, MIB, PAGE_SIZE, QueueMounts, fs_bytes, sync_directory, verify_input
@@ -1009,7 +1010,9 @@ class QueueStore:
         if not options:
             self.terminal(row, 'failed', detected['status'] if detected['status'] != 'identified' else 'no_direct_edge')
             return
-        extension = row['name'].rpartition('.')[2] if '.' in row['name'] else ''
+        _, compound = split_compound_suffix(row['name'])
+        _, dot, suffix = row['name'].rpartition('.')
+        extension = compound or (suffix.lower() if dot else '')
         warning = 'Filename extension differs from detected content' if extension and name_hint(extension) != detected['format'] else None
         payload = detected | {'warning': warning}
         self.db.execute("UPDATE jobs SET state='ready',detected=?,failure=NULL WHERE id=?",

@@ -466,7 +466,7 @@ function createRow(job, options) {
     const input = element("select");
     input.id = "output-" + job.id;
     input.setAttribute("aria-describedby", "fidelity-" + job.id);
-    input.append(new Option("Choose an output", ""), ...options.map(edge => new Option(outputLabel(edge.destination), edge.id)));
+    input.append(new Option("Choose an output", ""), ...options.map(edge => new Option(edge.operation === "pdf-to-images" ? "PNG pages (ZIP)" : outputLabel(edge.destination), edge.id)));
     const label = element("label", "Output for " + name);
     label.htmlFor = input.id;
     const fidelity = element("p", "", "batch-warning");
@@ -481,9 +481,9 @@ function createRow(job, options) {
         fidelity.textContent = (selection?.options.preserve_sequence ? edge.sequence_fidelity : edge?.fidelity) || "";
       };
       showFidelity();
-      if (edge?.media_settings) {
+      if (typedSettings(edge, selection?.options || {})) {
         fields.replaceChildren(element("legend", "Conversion settings"));
-        renderMediaSettings(fields, edge, selection.options);
+        renderTypedSettings(fields, edge, selection.options);
         fields.hidden = fields.children.length <= 1;
         showFidelity();
       } else {
@@ -543,8 +543,8 @@ function frameWords(job) {
 }
 
 function describeOptions(job, options, edge) {
-  if (edge?.media_settings) {
-    const controls = edge.media_audio_settings?.[options.audio_codec] || edge.media_settings;
+  const controls = typedSettings(edge, options);
+  if (controls) {
     return Object.entries(options).map(([name, value]) =>
       (controls[name]?.label || name) + " " + mediaOptionValue(name, value));
   }

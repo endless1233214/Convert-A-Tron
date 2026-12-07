@@ -14,8 +14,8 @@ function showSettings(form, edge, frames, showTracks = false) {
   if (!details) return;
   const fields = details.querySelector("div");
   fields.replaceChildren();
-  if (edge?.media_settings) {
-    renderMediaSettings(fields, edge, {}, {showTracks});
+  if (typedSettings(edge, {})) {
+    renderTypedSettings(fields, edge, {}, {showTracks});
     details.hidden = !fields.children.length;
     return;
   }
@@ -62,7 +62,7 @@ function settingsFor(form, edge) {
     if (input.type === "checkbox") {
       if (input.checked) options[input.name] = true;
     } else if (input.value) {
-      const controls = edge.media_audio_settings?.[options.audio_codec] || edge.media_settings;
+      const controls = typedSettings(edge, options);
       const entries = controls?.[input.name]?.choices;
       options[input.name] = entries ? entries.find(value => String(value) === input.value) :
         input.type === "number" ? input.valueAsNumber : input.value;

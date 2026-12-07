@@ -49,4 +49,6 @@ See [Architecture](ARCHITECTURE.md) for the design boundaries and capability sta
 
 005C expands the native FFmpeg container matrix, lossless audio precision, video encoder choices and bounded track selection. A follow-up can qualify stream copy for specifically selected codec and container pairs, including packet integrity and time-base handling. [Media matrix and qualification](005c-media-conversion.md)
 
-005D evaluates bounded archive and structured-data operations. The scope will cover archive member paths, expansion limits, structured-data schema and parser behavior, and the distinction between extraction, repackaging and conversion.
+005D-1 adds bounded ZIP and TAR repacking and single-stream compression conversion. [Archive limits and fidelity](005d-1-archive-conversion.md)
+
+005D-2 defines explicit JSON, YAML, XML and tabular data mapping contracts, including schema and parser bounds.

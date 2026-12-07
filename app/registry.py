@@ -8,6 +8,8 @@ from functools import cache
 from importlib.util import find_spec
 from typing import Literal
 
+from . import config
+from .archive_formats import ARCHIVES, archive_settings, validate_archive_options
 from .formats import AUDIO_OUTPUTS, FORMATS, INPUT_FORMATS, OUTPUT_ALIASES
 
 from .image_formats import ADVANCED_IMAGES, heic_geometry_allowed
@@ -40,6 +42,8 @@ class Engine:
 
 @cache
 def engine_available(engine: Engine) -> bool:
+    if engine.id == "archives.python" and not config.REQUIRE_WORKER_ISOLATION:
+        return False
     return all(shutil.which(item) for item in engine.commands) and all(find_spec(item) for item in engine.packages)
 
 
@@ -55,6 +59,10 @@ ENGINES = {
                "Bounded OOXML/ODF, RTF and OLE document inspection",
                ("office_package", "pdf_pages", "timeout", "worker_memory", "output"),
                "Recheck editable document structure and content policy, or parse PDF and enforce its page limit."),
+        Engine("archives.python", "app.adapters.archives", (), ("zlib", "bz2", "lzma"),
+               "Bounded ZIP directory or TAR structure and compressed prefix",
+               ("archive_members", "archive_metadata", "expanded_bytes", "compression_ratio", "worker_memory", "timeout", "output"),
+               "Reopen with bounded decoding and compare member names, types, lengths, hashes and normalized metadata."),
         Engine("pdf.pypdf", "app.adapters.pdf", (), ("pypdf",),
                "PDF header and isolated page/encryption probing", ("pdf_pages", "timeout", "worker_memory", "output"),
                "Parse the PDF result and enforce the page limit."),
@@ -64,7 +72,8 @@ ENGINES = {
     )
 }
 
-CATEGORY_ENGINE = {"Images": "images.pillow", "Audio": "media.ffmpeg", "Video": "media.ffmpeg", "Documents": "office.libreoffice"}
+CATEGORY_ENGINE = {"Images": "images.pillow", "Audio": "media.ffmpeg", "Video": "media.ffmpeg", "Documents": "office.libreoffice",
+                   "Archives": "archives.python"}
 PDF_ENGINE = "pdf.pypdf"
 EXTRA_MIME_TYPES = {
     **{kind: (profile.mime,) for kind, profile in MEDIA.items()},
@@ -73,7 +82,8 @@ EXTRA_MIME_TYPES = {
     "m4a": ("audio/mp4", "audio/x-m4a"), "mov": ("video/quicktime",), "mkv": ("video/x-matroska",),
     "avi": ("video/x-msvideo",), "heic": ("image/heic", "image/heif"),
     **{kind: (spec.mime,) for kind, spec in OFFICE_FORMATS.items()},
-    "pdf": ("application/pdf",), "zip": ("application/zip",),
+    "pdf": ("application/pdf",),
+    **{kind: (spec.mime,) for kind, spec in ARCHIVES.items()},
 }
 
 
@@ -100,6 +110,8 @@ class Edge:
     def validate_options(self, options: dict, characteristics: dict) -> dict:
         if self.engine == "media.ffmpeg":
             return validate_media_options(self.destination, options, characteristics)
+        if self.engine == "archives.python":
+            return validate_archive_options(self.destination, options)
         return validate_options(self.options, options, characteristics)
 
     def usable(self, characteristics: dict) -> bool:
@@ -138,6 +150,12 @@ def direct_edge(source: str, destination: str) -> Edge:
         behavior, fidelity = image_fidelity(source, destination)
         return Edge(f"{source}.to.{destination}", source, destination, engine, behavior, fidelity,
                     options=image_options(source, destination))
+    elif category == "Archives":
+        behavior = "recompression" if ARCHIVES[source].stream else "repacking"
+        fidelity = ("Keeps the decoded bytes and discards compression metadata." if ARCHIVES[source].stream else
+                    "Keeps safe paths, regular files and empty directories. Resets timestamps and permissions.")
+        return Edge(f"{source}.to.{destination}", source, destination, engine, behavior, fidelity,
+                    options=tuple(archive_settings(destination)))
     elif category == "Documents":
         if destination == "pdf":
             behavior, fidelity = "rendering", "Produces a PDF; editable document structure and some layout may be lost."
@@ -190,6 +208,8 @@ def public_edge(edge: Edge, characteristics: dict | None = None) -> dict:
         data["options"] = tuple(option for option in edge.options if option != "preserve_sequence")
     if "preserve_sequence" in data["options"]:
         data["sequence_fidelity"] = SEQUENCE_FIDELITY[edge.source, edge.destination]
+    if edge.engine == "archives.python":
+        data["archive_settings"] = archive_settings(edge.destination)
     if edge.engine == "media.ffmpeg":
         settings = media_settings(edge.destination, characteristics)
         choices = {codec: media_settings(edge.destination, characteristics, {"audio_codec": codec})

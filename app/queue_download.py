@@ -14,6 +14,7 @@ from starlette.responses import Response, StreamingResponse
 
 from .queue_storage import assert_regular
 from .queue_store import QueueError
+from .archive_formats import output_suffix, split_compound_suffix
 from .worker_result import CHUNK_BYTES, SIGNATURE_BYTES, download_mime, matches_output
 
 IDLE_SECONDS = 15
@@ -56,8 +57,9 @@ class QueueDownload(StreamingResponse):
         self.fd = fd
         self.deadline = deadline
         self.initial = initial
-        stem = pin['name'].rpartition('.')[0] or pin['name'] or 'result'
-        quoted = quote(f"{stem}.{pin['output']}", safe='')
+        original, compound = split_compound_suffix(pin['name'])
+        stem = original if compound else original.rpartition('.')[0] or original or 'result'
+        quoted = quote(f"{stem}.{output_suffix(pin['output'])}", safe='')
         super().__init__(self.chunks(), media_type=download_mime(pin['output']), headers={
             'Content-Length': str(pin['bytes']), 'Cache-Control': 'no-store',
             'Content-Disposition': f"attachment; filename*=UTF-8''{quoted}",

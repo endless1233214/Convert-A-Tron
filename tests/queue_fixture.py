@@ -470,6 +470,43 @@ async def media_batch_suite():
         assert (await request("DELETE", path + "/result", mutation | {"idempotency-key": key()}))[0] == 204
         print("PASS durable media settings, immutable scheduling, authorized retry, Opus and TS results")
 
+        import tarfile
+        import zipfile
+
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w:gz") as archive:
+            contents = b"archive options survive retry"
+            info = tarfile.TarInfo("fixture.txt")
+            info.size = len(contents)
+            archive.addfile(info, io.BytesIO(contents))
+        batch, job, path = await upload_job(raw.getvalue(), "archive.tar.gz")
+        await execute(await store.call(store.claim))
+        ready = await wait_state(path, auth, "ready")
+        assert ready["identification"]["format"] == "tgz" and ready["identification"]["warning"] is None
+        edge = next(item for item in ready["identification"]["options"] if item["destination"] == "zip")
+        assert edge["archive_settings"]["compression_method"]["choices"] == ["deflate", "store"]
+        settings = {"compression_method": "store"}
+        schedule_headers = mutation | {"idempotency-key": key(), "content-type": "application/json"}
+        selection = {job: {"edge": edge["id"], "options": settings}}
+        assert (await request("POST", batch + "/schedule", schedule_headers, json.dumps(selection).encode()))[0] == 202
+        assert (await request("GET", batch, auth))[2]["jobs"][0]["accepted_options"] == settings
+        attempt = await store.call(store.claim)
+        await runner.settle(attempt, interrupted=True)
+        assert (await request("POST", path + "/retry", mutation | {"idempotency-key": key()}))[0] == 202
+        retried = await store.call(store.claim)
+        assert json.loads(retried["raw_options"]) == settings
+        await execute(retried)
+        done = await wait_state(path, auth, "completed")
+        assert done["accepted_options"] == settings
+        assert (await request("GET", path + "/result", {}, raw=True))[0] == 404
+        status, headers, output = await request("GET", path + "/result", auth, raw=True)
+        assert status == 200 and headers[b"content-disposition"].endswith(b"archive.zip")
+        with zipfile.ZipFile(io.BytesIO(output)) as archive:
+            assert archive.getinfo("fixture.txt").compress_type == zipfile.ZIP_STORED
+            assert archive.read("fixture.txt") == contents
+        assert (await request("DELETE", path + "/result", mutation | {"idempotency-key": key()}))[0] == 204
+        print("PASS durable archive settings, authorized retry, owner isolation and native download")
+
 
 async def background_suite():
     from PIL import Image
