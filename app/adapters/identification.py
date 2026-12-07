@@ -3,24 +3,24 @@ from __future__ import annotations
 
 import json
 import shutil
-import struct
 import subprocess
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
 
+from .archive_streams import ArchiveLimit
+from .archive_zip import ZIP_METHODS, zip_directory
 from .office_policy import (MAX_LEGACY_DOCUMENT, ODF_MANIFEST, ODF_OFFICE, OOXML_RELATIONSHIPS, OOXML_TYPES,
                             UnsupportedOffice, inspect_package, inspect_presentation, inspect_rtf,
                             inspect_word_fields, inspect_workbook)
 
 from .. import config
+from ..archive_formats import compression_signature, tar_signature
 from ..media_formats import AUDIO_OUTPUTS, MEDIA
 from ..image_formats import advanced_signature, iso_brands, tga_header
 from ..office_formats import OFFICE_FORMATS, OLE_MAGIC, OOXML_MIME, ZIP_MAGIC, office_signature
 
 SIGNATURE_BYTES = 8192
-MAX_ZIP_ENTRIES = 2048
-MAX_ZIP_DIRECTORY = 2 * config.MIB
 MAX_PACKAGE_TAGS = 256 * 1024
 OFFICE_PARTS = {spec.part: kind for kind, spec in OFFICE_FORMATS.items() if spec.container == "ooxml"}
 ODF_TYPES = {spec.mime.encode(): kind for kind, spec in OFFICE_FORMATS.items() if spec.container == "odf"}
@@ -77,23 +77,6 @@ def probe_pdf(path: Path) -> dict:
         return result("identified", "pdf", pages=pages)
 
 
-def validate_zip_directory(path: Path) -> int:
-    size = path.stat().st_size
-    with path.open("rb") as file:
-        file.seek(max(0, size - 65557))
-        tail = file.read(65557)
-    index = tail.rfind(b"PK\x05\x06")
-    if index < 0 or len(tail) - index < 22:
-        raise ValueError("Missing ZIP directory")
-    _, disk, directory_disk, disk_count, count, directory_size, offset, comment = struct.unpack_from("<4s4H2IH", tail, index)
-    end = size - len(tail) + index
-    if (disk or directory_disk or disk_count != count or count > MAX_ZIP_ENTRIES
-            or directory_size > MAX_ZIP_DIRECTORY or offset + directory_size != end
-            or index + 22 + comment != len(tail)):
-        raise ValueError("ZIP directory exceeds supported bounds")
-    return count
-
-
 def read_package(archive: zipfile.ZipFile, entry: str, cap: int = MAX_PACKAGE_TAGS) -> bytes:
     info = archive.getinfo(entry)
     if info.file_size > cap:
@@ -113,8 +96,9 @@ def xml_package(archive: zipfile.ZipFile, entry: str):
     return ElementTree.fromstring(metadata)
 
 
-def probe_zip(path: Path) -> dict:
-    count = validate_zip_directory(path)
+def probe_zip(path: Path, *, allow_archives: bool) -> dict:
+    directory = zip_directory(path)
+    count = directory[0]
     with zipfile.ZipFile(path) as archive:
         entries = archive.infolist()
         names = {entry.filename for entry in entries}
@@ -124,8 +108,15 @@ def probe_zip(path: Path) -> dict:
             return result("ambiguous", container="zip")
         if any(entry.flag_bits & 1 for entry in entries):
             return result("encrypted", container="zip")
+        # Reject unsupported methods before opening any member, including Office declarations.
+        if any(entry.compress_type not in ZIP_METHODS for entry in entries):
+            return result("unsupported", container="zip")
         candidates = set(OFFICE_PARTS).intersection(names)
-        odf_kind = ODF_TYPES.get(read_package(archive, "mimetype", 128)) if "mimetype" in names else None
+        odf_mime = b""
+        if "mimetype" in names:
+            with archive.open("mimetype") as stream:
+                odf_mime = stream.read(129)
+        odf_kind = ODF_TYPES.get(odf_mime)
         if len(candidates) + bool(odf_kind) > 1:
             return result("ambiguous", container="zip")
         if candidates:
@@ -176,7 +167,16 @@ def probe_zip(path: Path) -> dict:
                     or roots.get("content.xml#body") != ODF_OFFICE + OFFICE_FORMATS[odf_kind].family):
                 return result("malformed", odf_kind, container="zip")
             return result("identified", odf_kind, container="zip", **({"linked_media": True} if linked else {}))
-    return result("unsupported", container="zip")
+        reserved = {"[content_types].xml", "_rels/.rels", "meta-inf/manifest.xml",
+                    *(part.casefold() for part in OFFICE_PARTS)}
+        if (odf_mime.startswith(b"application/vnd.oasis.opendocument")
+                or reserved & {name.casefold() for name in names}):
+            return result("unsupported", container="zip")
+        if not allow_archives:
+            return result("unavailable", "zip", container="zip")
+        from .archives import inspect_zip
+        inspect_zip(path, archive, directory)
+        return result("identified", "zip", container="zip")
 
 
 def probe_ole(path: Path) -> dict:
@@ -337,16 +337,22 @@ def probe_media(path: Path, kind: str, demuxers: str, *, probe: dict | None = No
                   audio_codecs=audio, video_codecs=video)
 
 
-def identify(path: Path) -> dict:
+def identify(path: Path, *, allow_archives: bool = True) -> dict:
     with path.open("rb") as stream:
         head = stream.read(SIGNATURE_BYTES)
     try:
+        if head.startswith(ZIP_MAGIC):
+            return probe_zip(path, allow_archives=allow_archives)
+        if tar_signature(head) or compression_signature(head):
+            if not allow_archives:
+                return result("unavailable")
+            from .archives import archive_kind
+            kind = archive_kind(path, head)
+            return result("identified", kind, container=kind)
         if kind := image_signature(head) or advanced_signature(head):
             if kind == "ico" and not 1 <= int.from_bytes(head[4:6], "little") <= 64:
                 return result("unsupported", kind)
             return probe_image(path, kind)
-        if head.startswith(ZIP_MAGIC):
-            return probe_zip(path)
         if head.startswith(OLE_MAGIC):
             return probe_ole(path)
         if office_signature(head, "rtf"):
@@ -360,7 +366,7 @@ def identify(path: Path) -> dict:
             return probe_media(path, *match)
         if tga_header(head):
             return probe_image(path, "tga")
-    except (MemoryError, RecursionError, UnsupportedOffice):
+    except (MemoryError, RecursionError, UnsupportedOffice, ArchiveLimit):
         return result("unsupported")
     except Exception:
         # Library errors describe untrusted content and paths. Return only a fixed status.

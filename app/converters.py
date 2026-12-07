@@ -11,7 +11,7 @@ from .registry import BY_PAIR, ENGINES, STANDALONE_ENGINES
 
 
 def same_content(path: Path, expected: str) -> dict:
-    detected = identify(path)
+    detected = identify(path, allow_archives=config.REQUIRE_WORKER_ISOLATION)
     if detected["status"] != "identified" or detected["format"] != expected:
         raise ValueError("File content did not match the selected format")
     return detected["characteristics"]
@@ -20,7 +20,8 @@ def same_content(path: Path, expected: str) -> dict:
 def run_operation(operation: str, job: Path, extension: str, output: str, *, retained: Path | None = None,
                   options: dict | None = None) -> None:
     if operation == "identify":
-        detected = identify(retained if retained is not None else job / "input-0.upload")
+        detected = identify(retained if retained is not None else job / "input-0.upload",
+                            allow_archives=config.REQUIRE_WORKER_ISOLATION)
         (job / "identification.json").write_text(json.dumps(detected), encoding="utf-8")
         return
 
@@ -38,7 +39,7 @@ def run_operation(operation: str, job: Path, extension: str, output: str, *, ret
             adapter.convert(source, destination, extension, output, options=options,
                             probe=probe, report_progress=retained is not None)
             return
-        if edge.engine == "images.pillow":
+        if edge.engine in {"images.pillow", "archives.python"}:
             adapter.convert(source, destination, extension, output, options=options)
         else:
             adapter.convert(source, destination, extension, output)

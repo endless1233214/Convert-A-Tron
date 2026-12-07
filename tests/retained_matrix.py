@@ -5,7 +5,9 @@ import hashlib
 import io
 import json
 import os
+import random
 import shutil
+import tarfile
 import uuid
 import subprocess
 import wave
@@ -16,6 +18,8 @@ from PIL import Image
 from pillow_heif import from_pillow
 from pypdf import PdfReader, PdfWriter
 
+from app.archive_formats import ARCHIVES
+from app.archive_fixtures import archive_inputs, check_archive_output, invalid_archives, tar_sample
 from app.image_formats import ADVANCED_IMAGES
 from app.image_fixtures import advanced_sample, check_image_output, check_sequence_output, sequence_sample
 from app.image_options import SEQUENCE_FIDELITY
@@ -69,6 +73,8 @@ def fixtures(folder: Path) -> dict:
     pdf.add_blank_page(width=144, height=144)
     with (folder / 'sample.pdf').open('wb') as out:
         pdf.write(out)
+    for kind, data in archive_inputs().items():
+        (folder / f'sample.{kind}').write_bytes(data)
     return {p.suffix[1:]: p for p in folder.glob('sample.*')}
 
 
@@ -89,7 +95,7 @@ def execute(lifetime, parent, source, args, expected=Outcome.SUCCESS):
             assert len(raw) == size and hashlib.sha256(raw).hexdigest() == digest
             if kind == 'pdf':
                 assert len(PdfReader(io.BytesIO(raw)).pages) >= 1
-            elif kind == 'zip':
+            elif args[0] == 'pdf-to-images':
                 with zipfile.ZipFile(io.BytesIO(raw)) as archive:
                     assert archive.namelist() == ['page-1.png']
             elif kind in IMAGE_OUTPUTS:
@@ -102,6 +108,54 @@ def execute(lifetime, parent, source, args, expected=Outcome.SUCCESS):
     assert hashlib.sha256(source.read_bytes()).hexdigest() == with_source and source.stat().st_ctime_ns == before.st_ctime_ns
     shutil.rmtree(attempt.attempt.path)
     return data
+
+
+def exercise_archive_limits(base, lifetime, isolated):
+    for name, (source, data) in invalid_archives().items():
+        path = isolated / name
+        path.write_bytes(data)
+        path.chmod(0o400)
+        target = next(kind for kind, spec in ARCHIVES.items() if
+                      kind != source and spec.stream == ARCHIVES[source].stream)
+        execute(lifetime, base, path, ("convert", source, target), Outcome.FAILURE)
+
+    import bz2
+    from app.adapters.archive_streams import MAX_MEMBER
+
+    declared = tarfile.TarInfo("large.bin")
+    declared.size = MAX_MEMBER + 1
+    path = isolated / "declared-size"
+    path.write_bytes(declared.tobuf(format=tarfile.USTAR_FORMAT) + bytes(1024))
+    path.chmod(0o400)
+    execute(lifetime, base, path, ("convert", "tar", "zip"), Outcome.FAILURE)
+
+    path = isolated / "actual-expanded-size"
+    path.write_bytes(bz2.compress(b"synthetic expansion fixture\n" * 480_000))
+    path.chmod(0o400)
+    execute(lifetime, base, path, ("convert", "bz2", "xz"), Outcome.FAILURE)
+
+    import gzip
+
+    path = isolated / "archive-workload"
+    sample = random.Random(9822).randbytes(16 * 1024 * 1024)
+    path.write_bytes(tar_sample([("data.bin", tarfile.REGTYPE, sample)]))
+    path.chmod(0o400)
+    args = ("convert", "tar", "tgz", '{"compression_level":1}')
+    raw = execute(lifetime, base, path, args)
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(raw)), mode="r:") as archive:
+        assert archive.extractfile("data.bin").read() == sample
+    for expected in (Outcome.CANCELLED, Outcome.TIMEOUT):
+        running = Attempt.create(base / uuid.uuid4().hex, path).start(
+            lifetime, "app.retained_worker:run", 0.001 if expected is Outcome.TIMEOUT else 20, arguments=args)
+        if expected is Outcome.CANCELLED:
+            running.cancel()
+        finished = running.wait()
+        assert finished.outcome is expected and running.launcher.returncode == expected
+        shutil.rmtree(finished.attempt.path)
+    execute(lifetime, Path("/bounded"), path, args, Outcome.STORAGE)
+    assert {p.name for p in isolated.iterdir()} >= {"archive-workload", "declared-size", "actual-expanded-size"}
+    assert not (base / "report.txt").exists()
+    print("PASS archive limits, 16 MiB workload, cancellation, timeout, positive reaping and storage exhaustion", flush=True)
 
 
 def exercise_matrix(base: Path, lifetime):
@@ -167,10 +221,14 @@ def exercise_matrix(base: Path, lifetime):
                 (source_dir / f"readback.{edge.destination}").write_bytes(raw)
                 raw = office_convert(source_dir, "readback", edge.destination, target)
             check_office_content(raw, edge.source, edge.destination)
+        if edge.operation == 'convert' and edge.destination in ARCHIVES:
+            check_archive_output(raw, edge.destination)
         if edge.destination in MEDIA:
             checked = source_dir / f"checked.{edge.destination}"
             checked.write_bytes(raw)
             check_media_output(run_tool, checked, edge.destination)
+
+    exercise_archive_limits(base, lifetime, isolated)
 
     def media_convert(name, target, options):
         source = isolated / name

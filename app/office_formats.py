@@ -1,6 +1,8 @@
 """Office route metadata shared by identification, routing and qualification."""
 from dataclasses import dataclass
 
+from .archive_formats import ZIP_MAGIC
+
 
 @dataclass(frozen=True)
 class OfficeFormat:
@@ -46,7 +48,6 @@ PDF_FILTERS = {
 }
 
 OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
-ZIP_MAGIC = (b"PK\x03\x04", b"PK\x05\x06")
 RTF_MAGIC = b"{\\rtf1"
 
 

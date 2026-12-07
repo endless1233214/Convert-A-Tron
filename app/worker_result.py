@@ -14,6 +14,7 @@ from fastapi.responses import StreamingResponse
 from . import config
 from .jobs import Job
 from .adapters.identification import SIGNATURE_BYTES, media_signature
+from .archive_formats import ARCHIVES, COMPRESSION_MAGIC, ZIP_MAGIC, tar_signature
 from .image_formats import advanced_signature, heic_output_signature, tga_header
 from .image_options import MAX_IMAGE_FRAMES
 from .office_formats import OFFICE_FORMATS, office_signature
@@ -87,8 +88,12 @@ def matches_output(head: bytes, kind: str) -> bool:
         "png": (b"\x89PNG\r\n\x1a\n",), "jpg": (b"\xff\xd8\xff",), "gif": (b"GIF87a", b"GIF89a"),
         "bmp": (b"BM",), "tiff": (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"),
         "flac": (b"fLaC",), "ogg": (b"OggS",), "mkv": (b"\x1a\x45\xdf\xa3",),
-        "webm": (b"\x1a\x45\xdf\xa3",), "zip": (b"PK\x03\x04",), "pdf": (b"%PDF-",),
+        "webm": (b"\x1a\x45\xdf\xa3",), "zip": ZIP_MAGIC, "pdf": (b"%PDF-",),
     }
+    if kind == "tar":
+        return tar_signature(head)
+    if kind in ARCHIVES and (codec := ARCHIVES[kind].codec):
+        return head.startswith(COMPRESSION_MAGIC[codec])
     if kind in {"aiff", "ac3", "wma", "asf", "mpeg", "ts", "3gp", "flv"}:
         try:
             match = media_signature(head)
@@ -117,7 +122,7 @@ def matches_output(head: bytes, kind: str) -> bool:
 
 
 def download_mime(kind: str) -> str:
-    return mime_types(kind)[0] if kind == "heic" or kind in OFFICE_FORMATS else "application/octet-stream"
+    return mime_types(kind)[0] if kind == "heic" or kind in OFFICE_FORMATS or (kind in ARCHIVES and kind != "zip") else "application/octet-stream"
 
 
 class Download(StreamingResponse):

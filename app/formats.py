@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .archive_formats import ARCHIVES
 from .image_formats import ADVANCED_IMAGES
 from .media_formats import AUDIO_OUTPUTS, MEDIA, SAME_CONTAINER, VIDEO_OUTPUTS
 from .office_formats import OFFICE_FORMATS
@@ -32,6 +33,7 @@ OUTPUT_LABELS = {
     "heic": "HEIC",
     **{kind: profile.label for kind, profile in MEDIA.items()},
     "pdf": "PDF",
+    **{kind: spec.label for kind, spec in ARCHIVES.items()},
     **{kind: kind.upper() for kind in OFFICE_FORMATS},
 }
 
@@ -127,6 +129,12 @@ FORMAT_SPECS = (
         outputs=("pdf", *(other for other, target in OFFICE_FORMATS.items()
                           if other != kind and spec.family == target.family)),
     ) for kind, spec in OFFICE_FORMATS.items()),
+
+    *(FormatSpec(kind, spec.label, "Archives",
+                 "Recompress a single byte stream." if spec.stream else "Repack files and directories into another archive.",
+                 (kind, spec.suffix) if kind != spec.suffix else (kind,),
+                 tuple(other for other, target in ARCHIVES.items() if other != kind and target.stream == spec.stream))
+      for kind, spec in ARCHIVES.items()),
 )
 
 
@@ -141,7 +149,8 @@ INPUT_FORMATS = {
     for extension in spec.extensions
 }
 
-OUTPUT_ALIASES = {"jpeg": "jpg", "tif": "tiff", "targa": "tga"}
+OUTPUT_ALIASES = {"jpeg": "jpg", "tif": "tiff", "targa": "tga",
+                  **{spec.suffix: kind for kind, spec in ARCHIVES.items() if spec.suffix != kind}}
 
 
 def conversion_for(extension: str, output: str) -> tuple[FormatSpec, str]:

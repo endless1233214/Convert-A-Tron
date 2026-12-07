@@ -81,7 +81,6 @@ class Proxy(BaseHTTPRequestHandler):
             self.end_headers()
             return
         break_upload = intake and cls.break_upload
-        cls.break_upload = cls.break_upload and not break_upload
         conn = http.client.HTTPConnection('127.0.0.1', self.upstream, timeout=20)
 
         def chunks():

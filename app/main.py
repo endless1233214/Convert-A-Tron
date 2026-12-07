@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.requests import ClientDisconnect
 
 from . import config
+from .archive_formats import ARCHIVES, output_suffix
 from .execution import convert_job, worker_slot
 from .formats import CATEGORIES, FORMATS, INPUT_FORMATS, OUTPUT_LABELS
 from .image_formats import ADVANCED_IMAGES
@@ -110,7 +111,7 @@ def index(request: Request) -> Response:
     for category in CATEGORIES:
         cards = []
         for spec in FORMATS.values():
-            if spec.category != category or (spec.slug in ADVANCED_IMAGES and not available_outputs(spec.slug)):
+            if spec.category != category or (spec.slug in (ADVANCED_IMAGES.keys() | ARCHIVES.keys()) and not available_outputs(spec.slug)):
                 continue
             cards.append(
                 f'<a class="format-card" href="/convert/{spec.slug}">'
@@ -118,17 +119,20 @@ def index(request: Request) -> Response:
                 f'<span><strong>{escape(spec.label)}</strong><small>{escape(spec.description)}</small></span>'
                 '<span class="arrow" aria-hidden="true">→</span></a>'
             )
+        if not cards:
+            continue
         sections.append(
             f'<section class="format-section" id="{category.lower()}"><div class="section-heading"><h2>{escape(category)}</h2>'
             f'<span>{len(cards)} formats</span></div><div class="format-grid">{"".join(cards)}</div></section>'
         )
-    return HTMLResponse(render_template("index.html", format_sections="".join(sections)))
+    return HTMLResponse(render_template("index.html", format_sections="".join(sections),
+                                        archive_nav='<a href="#archives">Archives</a>' if available_outputs("tar") else ""))
 
 
 @app.get("/convert/{input_format}", response_class=HTMLResponse)
 def converter_page(input_format: str) -> str:
     spec = INPUT_FORMATS.get(input_format.lower())
-    if spec is None or (spec.slug in ADVANCED_IMAGES and not available_outputs(spec.slug)):
+    if spec is None or (spec.slug in (ADVANCED_IMAGES.keys() | ARCHIVES.keys()) and not available_outputs(spec.slug)):
         raise HTTPException(404, "That input format is not supported")
     options = "".join(
         f'<option value="{escape(output)}">{escape(OUTPUT_LABELS[output])}</option>' for output in available_outputs(spec.slug)
@@ -144,6 +148,7 @@ def converter_page(input_format: str) -> str:
         conversion_note=escape({
             "Images": "Animated and multi-page inputs produce a single image.",
             "Video": "Audio extraction requires an audio track. Video outputs keep the first video and audio tracks.",
+            "Archives": "Repacking accepts safe regular files and directories within the archive limits.",
         }.get(spec.category, "")),
     )
 
@@ -180,7 +185,7 @@ def capabilities() -> dict:
         "input_formats": list(FORMATS),
         "conversions": {spec.slug: {"extensions": spec.extensions, "outputs": available_outputs(spec.slug), "status": "implemented"}
                         for spec in FORMATS.values()},
-        "formats": {key: {"extensions": FORMATS[key].extensions if key in FORMATS else (key,),
+        "formats": {key: {"output_suffix": output_suffix(key),"extensions": FORMATS[key].extensions if key in FORMATS else (key,),
                           "mimes": mime_types(key), "label": FORMATS[key].label if key in FORMATS else "PDF"}
                     for key in INPUT_IDS},
         "engines": {key: dict(asdict(engine), available=engine.available) for key, engine in ENGINES.items()},
@@ -229,7 +234,7 @@ async def run_direct_edge(request: Request, job, detected: dict, output: str, st
     settings = edge_settings(edge, raw_options, detected["characteristics"])
     (job.path / "input-0.upload").rename(job.path / f"input-0.{source}")
     await convert_job(request, job, edge.operation, source, edge.destination, borrowed=borrowed, options=settings)
-    return download(job, output, f"{stem}.{output}", download_headers(warning))
+    return download(job, output, f"{stem}.{output_suffix(output)}", download_headers(warning))
 
 
 @app.post("/api/identify", openapi_extra=upload_schema())
@@ -243,7 +248,7 @@ async def identify_upload(request: Request):
     warning = warning_for(extension, detected)
     choices = options_for(format_id, detected["characteristics"]) if detected["status"] == "identified" else []
     payload = {**detected, "warning": warning, "options": [
-        dict(public_edge(edge, detected["characteristics"]), label=OUTPUT_LABELS.get(edge.destination, "PNG pages (ZIP)")) for edge in choices
+        dict(public_edge(edge, detected["characteristics"]), label="PNG pages (ZIP)" if edge.operation == "pdf-to-images" else OUTPUT_LABELS[edge.destination]) for edge in choices
     ]}
     headers = {"Cache-Control": "no-store"}
     if not choices:

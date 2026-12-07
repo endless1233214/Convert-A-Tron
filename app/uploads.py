@@ -18,6 +18,7 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import ClientDisconnect
 
 from . import config
+from .archive_formats import split_compound_suffix
 from .jobs import Job
 from .storage import planned_bytes
 
@@ -175,9 +176,11 @@ def files_for(form: FormData, name: str, minimum: int, maximum: int,
 
 def upload_name(upload: UploadFile) -> tuple[str, str]:
     name = (upload.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
-    stem, dot, extension = name.rpartition(".")
-    if not dot or not stem or not re.fullmatch(r"[a-zA-Z0-9]{1,12}", extension):
-        stem, extension = name, ""
+    stem, extension = split_compound_suffix(name)
+    if not extension:
+        stem, dot, extension = name.rpartition(".")
+        if not dot or not stem or not re.fullmatch(r"[a-zA-Z0-9]{1,12}", extension):
+            stem, extension = name, ""
     safe_stem = unicodedata.normalize("NFKC", stem)
     safe_stem = re.sub(r"[^\w .-]", "_", safe_stem).strip(" .")[:80] or "converted"
     return safe_stem, extension.lower()
