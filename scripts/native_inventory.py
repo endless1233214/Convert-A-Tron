@@ -1,0 +1,199 @@
+"""Inventory wheel ELF objects and engine/library provenance inside the exact image."""
+import ctypes
+import hashlib
+import json
+import os
+import platform
+import re
+import subprocess
+from importlib.metadata import distribution, distributions
+from pathlib import Path
+
+from PIL import features
+from pillow_heif import libheif_info
+
+
+def command(*args):
+    return subprocess.check_output(args, text=True)
+
+
+def identity(path):
+    path = path.resolve(strict=True)
+    with path.open("rb") as data:
+        return {"path": str(path), "sha256": hashlib.file_digest(data, "sha256").hexdigest()}
+
+
+def linkage(path):
+    output = command("ldd", str(path))
+    if "not found" in output:
+        raise ValueError(f"Missing shared library for {path}")
+    return {name: identity(Path(alias)) for name, alias in re.findall(r"(\S+)\s+=>\s+(/[^\s]+)", output)}
+
+
+def distro_ownership(libraries):
+    found = {}
+    for path in sorted(libraries):
+        original = str(Path(path))
+        package = ""
+        for name in (original, original.removeprefix("/usr")):
+            owner = subprocess.run(["dpkg-query", "-S", name], capture_output=True, text=True)
+            if owner.returncode == 0:
+                package = owner.stdout.split(": ", 1)[0]
+                break
+        if package:
+            found[path] = {"package": package, "version": command("dpkg-query", "-W", "-f=${Version}", package)}
+    return found
+
+
+def bundled_lib(wheels, name):
+    items = [entry for wheel in wheels.values() for entry in wheel["objects"]
+             if re.fullmatch(rf"{name}(?:-[a-f0-9]+)?\.so(?:\..+)?", Path(entry["path"]).name)]
+    if len(items) != 1:
+        raise ValueError(f"Expected exactly one bundled {name} object")
+    return items[0]
+
+
+def exported_string(artifact, symbol, *args):
+    fn = getattr(ctypes.CDLL(artifact["path"]), symbol)
+    fn.restype = ctypes.c_char_p
+    fn.argtypes = [ctypes.c_void_p] if args else []
+    return fn(*args).decode("ascii")
+
+
+def wheel_objects(package):
+    wheel = distribution(package)
+    objects = []
+    for file in wheel.files:
+        if not re.search(r"\.so(?:\.|$)", file.name):
+            continue
+        item = identity(Path(wheel.locate_file(file)))
+        item["wheel_path"] = str(wheel.locate_file(file))
+        item["linked"] = linkage(Path(item["path"]))
+        objects.append(item)
+    return {"version": wheel.version, "objects": objects}
+
+
+def pillow_build_sboms():
+    wheel = distribution("Pillow")
+    sboms = {}
+    for file in wheel.files:
+        if file.parent.name == "sboms" and file.suffix == ".json":
+            path = Path(wheel.locate_file(file))
+            sboms[file.name] = {"artifact": identity(path), "document": json.loads(path.read_text())}
+    return sboms
+
+
+def main():
+    wheels = {name: wheel_objects(name) for name in ("Pillow", "pillow-heif", "PyYAML", "pydantic-core",
+                                                      "uvloop", "httptools", "websockets", "watchfiles")}
+    heif = libheif_info()
+    feature = {name: features.version(name) for name in features.get_supported()}
+    sboms = pillow_build_sboms()
+    pillow_sbom = sboms[f'pillow-{wheels["Pillow"]["version"]}.cdx.json']["document"]
+    build_versions = {item["name"]: item.get("version") for item in pillow_sbom["components"]}
+    lcms_version = build_versions["Little CMS 2"]
+    if lcms_version != feature["littlecms2"] and not lcms_version.startswith(feature["littlecms2"] + "."):
+        raise ValueError("Little CMS build and runtime versions disagree")
+    rules = (
+        ("libheif", "libheif", "struktur", "libheif", heif["libheif"]),
+        ("libde265", "libde265", "struktur", "libde265", heif["decoders"]["libde265"]),
+        ("x265", "libx265", "multicoreware", "x265", heif["encoders"]["x265"]),
+        ("libavif", "libavif", "aomedia", "libavif", feature["avif"]),
+        ("libwebp", "libwebp", "google", "libwebp", feature["webp"]),
+        ("libjpeg-turbo", "libjpeg", "libjpeg-turbo", "libjpeg-turbo", feature["libjpeg_turbo"]),
+        ("openjpeg", "libopenjp2", "uclouvain", "openjpeg", feature["jpg_2000"]),
+        ("littlecms", "liblcms2", "littlecms", "little_cms", lcms_version),
+        ("libtiff", "libtiff", "libtiff", "libtiff", feature["libtiff"]),
+        ("freetype", "libfreetype", "freetype", "freetype", feature["freetype2"]),
+        ("libxcb", "libxcb", "x", "libxcb", build_versions["libxcb"]),
+    )
+    components = [{"name": name, "vendor": vendor, "product": product, "version_reported": version,
+                   "artifact": bundled_lib(wheels, lib), "linkage": "bundled-shared-elf"}
+                  for name, lib, vendor, product, version in rules]
+    for name, lib, vendor, symbol, args in (
+        ("libpng", "libpng16", "libpng", "png_get_libpng_ver", (None,)),
+        ("xz", "liblzma", "tukaani", "lzma_version_string", ()),
+        ("zstandard", "libzstd", "facebook", "ZSTD_versionString", ()),
+        ("harfbuzz", "libharfbuzz", "harfbuzz", "hb_version_string", ()),
+    ):
+        artifact = bundled_lib(wheels, lib)
+        components.append({"name": name, "vendor": vendor, "product": name,
+                           "version_reported": exported_string(artifact, symbol, *args),
+                           "artifact": artifact, "linkage": "bundled-shared-elf"})
+
+    brotli = bundled_lib(wheels, "libbrotlidec")
+    brotli_version = ctypes.CDLL(brotli["path"]).BrotliDecoderVersion
+    brotli_version.argtypes = []
+    brotli_version.restype = ctypes.c_uint32
+    version = brotli_version()
+    common = bundled_lib(wheels, "libbrotlicommon")
+    brotli_paths = {brotli["path"], common["path"]}
+    brotli_owners = distro_ownership(brotli_paths)
+    linked_freetype = {item["path"] for item in bundled_lib(wheels, "libfreetype")["linked"].values()}
+    if not brotli_paths <= linked_freetype or set(brotli_owners) != brotli_paths:
+        raise ValueError("Pillow FreeType does not load both Ubuntu Brotli libraries")
+    for item in brotli_owners.values():
+        if item["package"].split(":")[0] != "libbrotli1":
+            raise ValueError("Unexpected package owns a Brotli library")
+        subprocess.run(["dpkg", "--compare-versions", item["version"], "ge", "1.2.0-3ubuntu0.1"], check=True)
+    brotli_evidence = {"api_version": f"{version >> 24}.{(version >> 12) & 0xfff}.{version & 0xfff}",
+                       "decoder": brotli, "common": common, "distribution_packages": brotli_owners}
+
+    avif = bundled_lib(wheels, "libavif")
+    codec_versions = ctypes.CDLL(avif["path"]).avifCodecVersions
+    codec_versions.argtypes = [ctypes.POINTER(ctypes.c_char)]
+    codec_versions.restype = None
+    buffer = ctypes.create_string_buffer(256)  # Declared size in the libavif API.
+    codec_versions(buffer)
+    backends = buffer.value.decode("ascii")
+    avif_vendors = {"aom": ("aomedia", "libaom"), "dav1d": ("videolan", "dav1d"),
+                    "rav1e": ("xiph", "rav1e"), "svt": ("aomedia", "svt-av1")}
+    for backend, version in re.findall(r"(\S+)\s+\[[^]]+\]:(\S+)", backends):
+        vendor, product = avif_vendors[backend]
+        components.append({"name": backend, "vendor": vendor, "product": product, "version_reported": version,
+                           "artifact": avif, "linkage": "libavif-codec-version-api"})
+    if not {"aom", "dav1d"} <= {component["name"] for component in components}:
+        raise ValueError("AVIF backend evidence is incomplete")
+    if version := feature.get("zlib_ng"):
+        imaging, = (item for item in wheels["Pillow"]["objects"]
+                    if Path(item["path"]).name.startswith("_imaging."))
+        components.append({"name": "zlib-ng", "vendor": "zlib-ng", "product": "zlib-ng", "version_reported": version,
+                           "artifact": imaging, "linkage": "Pillow-compiled-feature"})
+
+    engines = {}
+    for name in ("/opt/ffmpeg/bin/ffmpeg", "/opt/ffmpeg/bin/ffprobe", "/usr/bin/pdftoppm", "/usr/bin/pdfsig",
+                 "/usr/lib/libreoffice/program/soffice.bin", "/usr/lib/libreoffice/program/libmergedlo.so",
+                 "/usr/lib/libreoffice/program/xpdfimport", "/usr/lib/libreoffice/program/libpdfimportlo.so",
+                 "/usr/lib/libreoffice/program/libpdfiumlo.so", "/usr/lib/libreoffice/program/libpdffilterlo.so"):
+        path = Path(name).resolve(strict=True)
+        engines[name] = identity(path) | {"linked": linkage(path)}
+    binaries = command("dpkg-query", "-W", "-f=${db:Status-Abbrev}\t${binary:Package}\t${source:Package}\t${Version}\n")
+    packages = [{"binary": binary, "source": source, "version": version}
+                for row in binaries.splitlines() for status, binary, source, version in [row.split("\t")]
+                if status.strip() == "ii"]
+    resolved = {item["binary"].split(":")[0]: item["version"] for item in packages}
+    floors = {"libssl3t64": "3.5.5-1ubuntu3.8", "libexpat1": "2.7.4-1ubuntu0.4",
+              "libxml2-16": "2.15.2+dfsg-0.1ubuntu0.3", "libaom3": "3.13.1-2ubuntu0.1"}
+    for pkg in packages:
+        floor = {"util-linux": "2.41.3-3ubuntu2.4", "perl": "5.40.1-7ubuntu0.5"}.get(pkg["source"])
+        if floor:
+            subprocess.run(["dpkg", "--compare-versions", pkg["version"], "ge", floor], check=True)
+    for package, floor in floors.items():
+        subprocess.run(["dpkg", "--compare-versions", resolved[package], "ge", floor], check=True)
+
+    python = sorted([{"name": re.sub(r"[-_.]+", "-", item.metadata["Name"]).lower(), "version": item.version}
+                     for item in distributions()], key=lambda item: item["name"])
+    system_paths = {item["path"] for target in list(engines.values()) +
+                    [obj for wheel in wheels.values() for obj in wheel["objects"]]
+                    for item in target["linked"].values() if item["path"].startswith(("/usr/lib/", "/lib/"))}
+    print(json.dumps({"revision": os.environ["CANDIDATE_REVISION"], "manifest": os.environ["CANDIDATE_MANIFEST"],
+                      "config": os.environ["CANDIDATE_CONFIG"], "machine": platform.machine(), "python": python,
+                      "python_compatibility": Path("/opt/venv/dependency-check.txt").read_text().strip(),
+                      "os_packages": packages, "engine_paths": engines, "system_linkage": distro_ownership(system_paths),
+                      "wheel_objects": wheels, "pillow_features": feature, "pillow_build_sboms": sboms,
+                      "heif": heif, "avif_backends": backends, "brotli": brotli_evidence,
+                      "native_components": components}, indent=2))
+
+
+if __name__ == "__main__":
+    main()

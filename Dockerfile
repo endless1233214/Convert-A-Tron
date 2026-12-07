@@ -1,15 +1,50 @@
-FROM python:3.12-slim
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DATA_DIR=/data
+ARG UBUNTU_IMAGE=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+FROM $UBUNTU_IMAGE AS ffmpeg-build
+ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress \
-    poppler-utils ca-certificates fonts-dejavu-core \
+    ca-certificates curl gnupg gpgv make gcc libc6-dev pkg-config nasm xz-utils \
+    zlib1g-dev libbz2-dev liblzma-dev libmp3lame-dev libvorbis-dev libopus-dev \
+    libx264-dev libvpx-dev libdav1d-dev libaom-dev libx265-dev libopenjp2-7-dev libwebp-dev \
     && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+COPY scripts/build-ffmpeg.sh /usr/local/src/
+RUN sh /usr/local/src/build-ffmpeg.sh
+
+FROM $UBUNTU_IMAGE
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    DATA_DIR=/data \
+    REQUIRE_WORKER_ISOLATION=1 \
+    PATH=/opt/venv/bin:$PATH
+# Use the tiny unprivileged init to reap orphaned converter descendants,
+# not the Ubuntu base's unused Pebble service manager.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 python3-venv libseccomp2 tini \
+    libaom3 libdav1d7 libmp3lame0 libvorbisenc2 libopus0 libx264-165 libvpx12 \
+    libx265-215 libopenjp2-7 libwebpmux3 libwebp7 libbrotli1 \
+    libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress \
+    poppler-utils ca-certificates fonts-dejavu-core \
+    && dpkg-query -W -f='${db:Status-Abbrev}\t${binary:Package}\t${source:Package}\n' \
+       | awk '$1 == "ii" && ($3 == "util-linux" || $3 == "perl") { print $2 }' \
+       | xargs -r apt-get install -y --only-upgrade \
+    && rm -f /usr/bin/pebble \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=ffmpeg-build /opt/ffmpeg /opt/ffmpeg
+RUN ln -s /opt/ffmpeg/bin/ffmpeg /opt/ffmpeg/bin/ffprobe /usr/bin/
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt requirements.lock .
+COPY scripts/link_pillow_brotli.py /usr/local/src/
+RUN python3 -m venv /opt/venv \
+    && pip install --no-cache-dir --upgrade pip==26.3 \
+    && pip install --no-cache-dir -r requirements.txt -c requirements.lock \
+    && python /usr/local/src/link_pillow_brotli.py \
+    && pip check > /opt/venv/dependency-check.txt \
+    && pip uninstall --yes pip
 COPY app ./app
 RUN mkdir -p /data/jobs && chown -R 568:568 /app /data
 USER 568:568
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"
+ENTRYPOINT ["/usr/bin/tini","-s","--"]
 CMD ["uvicorn","app.main:app","--host","0.0.0.0","--port","8080","--proxy-headers"]

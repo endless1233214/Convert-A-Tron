@@ -1,0 +1,31 @@
+# Roadmap
+
+## Milestone 001 · Security, stability, and release qualification
+
+Stabilize the existing engines and conversion pages. Qualify current dependency fixes, validate upload and job cleanup, restore Office conversion, verify format behavior, and require both Linux architectures to qualify before any release. Keep platform-specific results and open gaps in the qualification evidence. Keep draft PR #1 open for owner review.
+
+## Milestone 002 · Catalog preparation and reproducible operations
+
+Complete install, update, and rollback qualification against an owner-approved immutable release on a disposable NAS environment. Validate storage ownership, clean uninstall, private access, and appropriate defaults for lower-memory systems. Prepare the TrueNAS Community Apps contribution alongside the existing Docker and Dockge paths.
+
+### TrueNAS Community Apps submission path
+
+Reviewed 2026-12-04 against the official contribution guide. Recheck the catalog rules and rendering library before starting the upstream work. [TrueNAS Apps contribution guide](https://github.com/truenas/apps/blob/master/CONTRIBUTIONS.md)
+
+1. Qualify and obtain owner approval for a versioned, publicly pullable image. Record its manifest digest, supported architectures, resource defaults, data ownership, release notes, and rollback instructions.
+2. Check existing catalog issues and PRs for duplicate work. After owner approval to engage upstream, coordinate through the catalog issue tracker and open a draft contribution against the Community train.
+3. Prepare a small definition under `ix-dev/community/convert-a-tron/` using a comparable single-container app and the current non-v1 rendering library. Supply `app.yaml`, `ix_values.yaml`, `questions.yaml`, `README.md`, `templates/docker-compose.yaml`, and `templates/test_values/basic-values.yaml`. Keep generated catalog output out of the submission.
+4. Define the UI port, the writable job volume and scratch limits, the app portal and health check, and the existing UID/GID 568 security settings. Use standard container resources within the assigned boundaries. Keep host management APIs and shared management sockets out of the design. Document a versioned image reference and explicit ownership for any operator-selected storage.
+5. Render with the catalog's `.github/scripts/ci.py` and the `--render-only=true` option. Run its full test flows against disposable resources after approval. Inspect rendered security settings and test startup, conversion, retention, upgrades, and rollback. Generate metadata with the catalog's metadata script and follow its guidance for generated fields.
+6. Complete the catalog app-addition checklist with links to the upstream source, license, docs, images, and test evidence. Coordinate icon and screenshot CDN upload with the reviewer. Submission and acceptance are separate from a local Custom App install.
+
+Upstream coordination and submission are pending owner approval. Meeting the technical requirements is one part of the catalog review.
+
+## Later · Capability expansion
+
+- Add bounded content identification and richer capability metadata before adding many formats.
+- Expand the verified images, audio, video, Office documents, and PDF matrix incrementally. Then evaluate e-books, archives, 3D models, structured data, fonts, and geospatial formats based on clear use cases.
+- Review each new engine's dependencies, licensing, network and filesystem access, supported platforms, limits, and failure modes. Require representative benign fixtures and regression tests before promoting a capability to verified.
+- Add explicit multi-step conversion planning and fidelity warnings, asynchronous jobs with progress and cancellation, batch processing, opt-in hardware acceleration, stronger worker isolation, and authorized storage-to-storage conversions in separately reviewed milestones.
+
+See [Architecture](ARCHITECTURE.md) for the design boundaries and capability state definitions.

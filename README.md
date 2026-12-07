@@ -1,258 +1,75 @@
 # Convert-A-Tron
 
-A privacy-focused, self-hosted file conversion web app built for Docker, home servers, and NAS platforms such as TrueNAS SCALE.
+A privacy-focused file converter for Docker, Dockge, and NAS platforms. Choose the file type you already have, select a compatible output, and download the result. Uploads are processed in your own container.
 
-Convert images, audio, video, documents, and PDFs without uploading your files to a third-party service. All processing happens inside your own container, and temporary files are automatically removed.
+## Supported conversions
 
-## Features
+| Input | Direct outputs |
+|---|---|
+| JPG/JPEG, PNG, WebP, BMP, GIF, TIFF/TIF | Other formats in the same image group |
+| HEIC/HEIF/HIF | JPG, PNG, WebP, BMP, GIF, TIFF |
+| MP3, WAV, FLAC, OGG, M4A, AAC | Other formats in the audio group |
+| MP4, MKV, MOV, WebM, AVI | Other formats in the video group, or extract audio to a format in the audio group |
+| DOC, DOCX, ODT, XLS, XLSX, PPT, PPTX | PDF |
+| PDF | Merge PDFs in selection order or render pages to a PNG ZIP |
 
-### Images
+The app also offers image metadata removal. Image tools use the first frame or page of animated and multi-page inputs. Video outputs retain the first video stream and, when present, the first audio stream. Audio extraction requires an audio stream. Transcoding, Office rendering, and image conversions can change fidelity or discard content. Exact implemented choices and aliases are exposed at `/api/capabilities`. The qualification workflow records which operations passed for each candidate.
 
-* Convert between JPG, PNG, WebP, BMP, GIF, and TIFF
-* Remove image metadata and EXIF data
-* Browse supported image formats through dedicated converter pages
+## Run locally or on a private server
 
-### Audio and video
+For development builds, clone the repo and run `docker compose up -d --build` from the checkout. Open `http://localhost:8080` on the Docker host or use its private IP on your LAN. Stop the stack with `docker compose down`.
 
-* Convert audio and video files using FFmpeg
-* Browse supported audio and video formats
-* Process files entirely inside the container
+For Dockge, create a lowercase `convert-a-tron` stack and paste [compose.dockge.yml](compose.dockge.yml) into the editor. Set `CONVERT_A_TRON_IMAGE` to an owner-approved immutable image reference such as `ghcr.io/endless1233214/convert-a-tron@sha256:<index-digest>`. Set `CONVERT_A_TRON_PORT` if port 8080 is occupied. To roll back, select a previously approved, security-fixed digest with a compatible storage layout. If none is available, suspend access while awaiting a corrected image. [Qualification and rollback](docs/RELEASE.md)
 
-### Documents and PDFs
+On a Docker-based TrueNAS release, use **Apps → Discover → Install via YAML** with the same image-based Compose file. Replace variable references with explicit values if your installation has no Compose `.env` file. Keep the writable `/data` mount dedicated to this app. With a host path, grant UID/GID 568 access and confirm the filesystem supports directory locking. Formal Community Apps inclusion is a project objective. [TrueNAS custom apps](https://apps.truenas.com/managing-apps/installing-custom-apps/) · [Catalog roadmap](docs/ROADMAP.md)
 
-* Convert supported Office documents to PDF using LibreOffice
-* Merge multiple PDF files
-* Convert PDF pages into PNG images packaged as a ZIP archive
-* Process PDF files using Python libraries and Poppler
+## Resource limits and retention
 
-### Platform and security
+Limits marked MiB use 1,048,576 bytes per MiB. Set environment variables through the stack or container settings. Dockge's example exposes the most common controls.
 
-* Dedicated pages for each supported input format
-* Configurable upload limits
-* Sanitized filenames
-* Randomized, isolated job directories
-* Automatic cleanup of expired jobs
-* Built-in health endpoint
-* Interactive API documentation
-* Runs as a non-root user
-* Drops unnecessary Linux capabilities
-* Supports a read-only root filesystem
-* Requires no database or user account
+| Variable | Default | Purpose |
+|---|---:|---|
+| `MAX_UPLOAD_MB` | 500 | MiB per uploaded file |
+| `MAX_REQUEST_MB` | Upload limit + 12 | MiB for the entire multipart request, including headers |
+| `MAX_FILES` | 8 | Files per PDF merge |
+| `MAX_CONCURRENT_JOBS` | 1 | Active uploads, conversions, and downloads per API process |
+| `UPLOAD_TIMEOUT_SECONDS` | 300 | Multipart intake deadline |
+| `CONVERSION_TIMEOUT_SECONDS` | 180 | Worker wall-clock and per-process CPU limits |
+| `WORKER_MEMORY_MB` | 1536 | Linux worker and descendant per-process address-space limit, MiB |
+| `MAX_OUTPUT_MB` | 512 | Output and per-worker-file size limit, MiB |
+| `MAX_IMAGE_PIXELS` | 40000000 | Maximum pixels per decoded input image |
+| `MAX_PDF_PAGES` | 50 | PDF merge or rendering pages and accepted Office output pages |
+| `JOB_TTL_MINUTES` | 60 | Inactive job lifetime |
+| `JOB_SWEEP_SECONDS` | 60 | Sweep interval after startup |
 
-## Quick Start
+Completed or failed jobs are removed as the request ends. Unlocked abandoned jobs are removed at startup or by periodic cleanup after their TTL. A successful download holds a job lock until its response is sent. Multipart files larger than the spool threshold use `/tmp`, which the Compose templates mount as a 1 GiB tmpfs. Budget that capacity for concurrent aggregate upload requests and leave room for working files in `/data`. Container memory, process and storage limits still apply.
 
-### Docker Compose
+## Security and privacy
 
-Clone the repository and start the container:
+The app disables telemetry and ships with no accounts or application authentication. Keep it on a trusted private network. Direct public exposure requires authentication, TLS, and a trusted reverse proxy with upload and rate limits.
 
-```bash
-git clone https://github.com/endless1233214/Convert-A-Tron.git
-cd Convert-A-Tron
-docker compose up -d --build
-```
-
-Open the app in your browser:
-
-```text
-http://YOUR-SERVER-IP:8080
-```
-
-To stop the container:
-
-```bash
-docker compose down
-```
-
-### Published Docker image
-
-The latest multi-platform image is published to GitHub Container Registry:
-
-```text
-ghcr.io/endless1233214/convert-a-tron:latest
-```
-
-Example Compose configuration:
-
-```yaml
-services:
-  convert-a-tron:
-    image: ghcr.io/endless1233214/convert-a-tron:latest
-    container_name: convert-a-tron
-    restart: unless-stopped
-
-    ports:
-      - "${CONVERT_A_TRON_PORT:-8080}:8080"
-
-    environment:
-      MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-500}"
-      JOB_TTL_MINUTES: "${JOB_TTL_MINUTES:-60}"
-
-    volumes:
-      - convert-a-tron-data:/data
-
-    read_only: true
-
-    tmpfs:
-      - /tmp
-
-    cap_drop:
-      - ALL
-
-volumes:
-  convert-a-tron-data:
-```
-
-Start it with:
-
-```bash
-docker compose up -d
-```
-
-This same Compose configuration can be used with Docker management interfaces that accept standard Compose files.
-
-## Configuration
-
-Convert-A-Tron supports the following environment variables:
-
-| Variable              | Default | Description                                     |
-| --------------------- | ------: | ----------------------------------------------- |
-| `CONVERT_A_TRON_PORT` |  `8080` | Host port used to access the web interface      |
-| `MAX_UPLOAD_MB`       |   `500` | Maximum allowed upload size in megabytes        |
-| `JOB_TTL_MINUTES`     |    `60` | Time abandoned jobs are retained before cleanup |
-
-Example `.env` file:
-
-```dotenv
-CONVERT_A_TRON_PORT=8080
-MAX_UPLOAD_MB=500
-JOB_TTL_MINUTES=60
-```
-
-## Local Development
-
-Create a Python virtual environment and install the dependencies:
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-```
-
-Start the development server:
-
-```bash
-uvicorn app.main:app --reload --port 8080
-```
-
-The following system packages must be installed locally to enable their associated conversion features:
-
-* **FFmpeg** for audio and video conversion
-* **LibreOffice** for Office document conversion
-* **Poppler** for converting PDF pages into images
-
-Image conversion and PDF merging are handled directly through Python libraries.
-
-## Privacy
-
-Convert-A-Tron is designed to keep file processing under your control.
-
-* No analytics
-* No telemetry
-* No advertisements
-* No third-party conversion APIs
-* No user database
-* No account required
-* No permanent file storage by default
-* Each job is isolated inside a randomly generated directory
-* Completed jobs are removed after their response is sent
-* Abandoned jobs are automatically removed after the configured TTL
-
-Files never need to leave the system running Convert-A-Tron.
-
-> [!WARNING]
-> Convert-A-Tron does not currently include built-in authentication. Do not expose it directly to the public internet.
->
-> For remote access, place it behind a trusted reverse proxy with authentication, HTTPS, request-size limits, and rate limiting.
-
-## Container Design
-
-The container:
-
-* Listens on port `8080`
-* Runs as UID and GID `568`
-* Stores temporary job data beneath `/data/jobs`
-* Exposes a health endpoint at `/health`
-* Requires no privileged mode
-* Requires no host networking
-* Requires no database
-* Requires no outbound conversion service
-
-The application is designed to work well on regular Docker hosts, home servers, and NAS systems such as TrueNAS SCALE.
+The container uses UID/GID 568, a read-only root filesystem, no-new-privileges, dropped capabilities, and dedicated scratch storage. Linux workers apply process limits and deny network sockets by default. Worker and API processes still share a container. [Trust boundaries](docs/ARCHITECTURE.md) · [Security reporting](SECURITY.md)
 
 ## API
 
-Interactive OpenAPI documentation is available at:
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/convert/{input_format}` | Open a format-specific converter page |
+| POST | `/api/convert` | Upload multipart `file` and `output_format` fields |
+| POST | `/api/strip-metadata` | Upload an image as multipart `file` |
+| POST | `/api/merge-pdf` | Upload multiple PDF parts named `files` |
+| POST | `/api/pdf-to-images` | Upload a PDF as multipart `file` |
+| GET | `/api/capabilities` | Read implemented formats, outputs, and upload limits |
+| GET | `/health` | Check application health |
 
-```text
-http://YOUR-SERVER-IP:8080/docs
-```
+## Development
 
-Primary endpoints include:
+Use Python 3.11 or newer in a virtual environment and install `requirements-dev.txt`. Run `python -m pytest -q`. The Docker image supplies FFmpeg, Poppler, LibreOffice, and Linux libseccomp. Local development outside Linux exercises application behavior without the production Linux isolation boundary. Use `uvicorn app.main:app --reload --port 8080` for the local UI. API documentation is available at `/docs` and health at `/health`.
 
-| Method | Endpoint                  | Description                                        |
-| ------ | ------------------------- | -------------------------------------------------- |
-| `GET`  | `/convert/{input_format}` | Open a converter page for a supported input format |
-| `POST` | `/api/convert`            | Convert an uploaded file                           |
-| `POST` | `/api/strip-metadata`     | Remove metadata from an image                      |
-| `POST` | `/api/merge-pdf`          | Merge multiple PDF files                           |
-| `POST` | `/api/pdf-to-images`      | Convert PDF pages into a ZIP of PNG images         |
-| `GET`  | `/api/capabilities`       | List available conversion capabilities             |
-| `GET`  | `/health`                 | Check application health                           |
-
-## Updating
-
-Pull the latest image and recreate the container:
-
-```bash
-docker compose pull
-docker compose up -d
-```
-
-When building directly from the repository:
-
-```bash
-git pull
-docker compose up -d --build
-```
-
-## Roadmap
-
-Planned and potential improvements include:
-
-* Batch conversion
-* Drag-and-drop conversion queues
-* Archive creation and extraction tools
-* PDF splitting
-* PDF compression
-* OCR
-* Conversion presets
-* Optional watch folders
-* API key support
-* Additional format support
-* Formal TrueNAS catalog integration
+See [Architecture](docs/ARCHITECTURE.md), [Roadmap](docs/ROADMAP.md), and [Release qualification](docs/RELEASE.md) for project and owner approval boundaries.
 
 ## Contributing
 
-Issues, bug reports, feature requests, and pull requests are welcome.
+Issues, bug reports, feature requests, and pull requests are welcome. For a conversion problem, include the input and output formats, a benign reproduction, relevant sanitized logs, and the operating system and image version. Follow the [security policy](SECURITY.md) for vulnerability reports.
 
-When reporting a problem, include:
-
-* The conversion type
-* The input and output formats
-* Relevant container logs
-* Your Docker and host operating system versions
-* Steps that reproduce the issue
-
-## License
-
-See the repository’s license file for usage and distribution terms.
+See the [license](LICENSE) for usage and distribution terms.
