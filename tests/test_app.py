@@ -30,3 +30,9 @@ def test_capabilities_include_input_formats():
     assert response.status_code == 200
     assert 'jpg' in response.json()['input_formats']
     assert 'docx' in response.json()['input_formats']
+
+
+def test_static_ranges_are_bounded():
+    assert client.get("/static/style.css", headers={"Range": "bytes=0-2"}).status_code == 206
+    assert client.get("/static/style.css", headers={"Range": "bytes=0-1,3-4,6-7,9-10,12-13"}).status_code == 416
+    assert client.get("/static/style.css", headers={"Range": "bytes=" + "0" * 510 + "-1"}).status_code == 416

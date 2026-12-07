@@ -47,13 +47,16 @@ IMAGE_OUTPUTS = (
     "tiff",
 )
 
-MEDIA_OUTPUTS = (
+AUDIO_OUTPUTS = (
     "mp3",
     "wav",
     "flac",
     "ogg",
     "m4a",
     "aac",
+)
+
+VIDEO_OUTPUTS = (
     "mp4",
     "mkv",
     "mov",
@@ -94,7 +97,7 @@ def _media(
         description=description,
         extensions=(slug,),
         outputs=tuple(
-            output for output in MEDIA_OUTPUTS
+            output for output in AUDIO_OUTPUTS + VIDEO_OUTPUTS
             if output != slug
         ),
     )
@@ -265,6 +268,23 @@ FORMATS = {
     spec.slug: spec
     for spec in FORMAT_SPECS
 }
+
+INPUT_FORMATS = {
+    extension: spec
+    for spec in FORMAT_SPECS
+    for extension in spec.extensions
+}
+
+OUTPUT_ALIASES = {"jpeg": "jpg", "tif": "tiff"}
+
+
+def conversion_for(extension: str, output: str) -> tuple[FormatSpec, str]:
+    spec = INPUT_FORMATS.get(extension)
+    output = output.strip().lower().removeprefix(".")
+    output = OUTPUT_ALIASES.get(output, output)
+    if spec is None or output not in spec.outputs:
+        raise ValueError("Unsupported input and output format combination")
+    return spec, output
 
 CATEGORIES = tuple(
     dict.fromkeys(
