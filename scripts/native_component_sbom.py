@@ -26,6 +26,12 @@ def build(runtime, inventory):
                                        "hashes": [{"alg": "SHA-256", "content": runtime["source_sha256"]}]}])
     components = [ffmpeg, *(component(entry["name"], entry["vendor"], entry["product"], entry["version_reported"],
                                      entry["artifact"], entry["linkage"]) for entry in inventory["native_components"])]
+    freetype, = (item for item in components if item["name"] == "freetype")
+    archive = f"freetype-{freetype['version']}.tar.xz"
+    freetype.update(licenses=[{"license": {"id": "FTL"}}],
+                    externalReferences=[{"type": "distribution",
+                                         "url": f"https://download.savannah.gnu.org/releases/freetype/{archive}",
+                                         "hashes": [{"alg": "SHA-256", "content": inventory["freetype_source"][archive]["sha256"]}]}])
     metadata = {"properties": [{"name": f"cat:{key}", "value": inventory[key]} for key in ("revision", "manifest", "config", "machine")]}
     return {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1, "metadata": metadata, "components": components}
 

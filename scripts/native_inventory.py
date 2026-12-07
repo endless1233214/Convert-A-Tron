@@ -154,6 +154,11 @@ def main():
         raise ValueError("Pillow FreeType does not load the Ubuntu libpng")
     subprocess.run(["dpkg", "--compare-versions", png_owner["version"], "ge", "1.6.57-1ubuntu0.1"], check=True)
     png_evidence = {"artifact": png, "package": png_owner, "api_version": exported_string(png, "png_get_libpng_ver", None)}
+    mapped = {fields[5] for line in Path("/proc/self/maps").read_text().splitlines()
+              if len(fields := line.split(maxsplit=5)) == 6 and fields[5].startswith("/")}
+    parser_mappings = {freetype["path"], png["path"]} | brotli_paths
+    if not parser_mappings <= mapped:
+        raise ValueError("Loaded parser mappings do not match the verified library files")
 
     avif = bundled_lib(wheels, "libavif")
     codec_versions = ctypes.CDLL(avif["path"]).avifCodecVersions
@@ -218,6 +223,7 @@ def main():
                       "wheel_objects": wheels, "pillow_features": feature, "pillow_build_sboms": sboms,
                       "heif": heif, "avif_backends": backends, "brotli": brotli_evidence,
                       "png": png_evidence, "freetype_source": ft_provenance, "pdf_profile": pdf_profile,
+                      "parser_mappings": sorted(parser_mappings),
                       "native_components": components}, indent=2))
 
 
