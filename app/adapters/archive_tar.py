@@ -10,6 +10,7 @@ from ..archive_formats import TAR_MAGIC
 BLOCK = 512
 ZERO_BLOCK = bytes(BLOCK)
 MAX_PAX = 4096
+MAX_TAR_END = 21 * BLOCK
 
 
 def tar_header(block: bytes) -> tarfile.TarInfo:
@@ -71,10 +72,10 @@ def tar_members(stream):
         if block == ZERO_BLOCK:
             if exact(stream, BLOCK) != ZERO_BLOCK:
                 raise ValueError("Missing second TAR terminator")
-            zeros = BLOCK
+            zeros = 2 * BLOCK
             while trailing := stream.read(CHUNK):
                 zeros += len(trailing)
-                if any(trailing) or zeros > 20 * BLOCK:
+                if any(trailing) or zeros > MAX_TAR_END:
                     raise ValueError("Unexpected data after TAR terminator")
             if zeros % BLOCK:
                 raise ValueError("Unaligned TAR termination")

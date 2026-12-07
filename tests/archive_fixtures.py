@@ -19,7 +19,7 @@ FILES = {
     "nested.zip": b"PK\x05\x06" + bytes(18),
 }
 DIRECTORIES = {"δέντρο", "δέντρο/子", "empty"}
-STREAM = FILES["δέντρο/子/file.bin"] + FILES["δέντρο/repeated.txt"]
+STREAM = bytes(16 * 1024) + FILES["δέντρο/子/file.bin"] + FILES["δέντρο/repeated.txt"]
 
 
 def tar_sample(entries):

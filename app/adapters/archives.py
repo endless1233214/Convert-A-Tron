@@ -14,7 +14,7 @@ from itertools import accumulate
 
 from .archive_streams import (CHUNK, MAX_EXPANDED, MAX_MEMBER, MAX_METADATA, ArchiveLimit,
                               DecodedReader, compressed_writer, expansion_limit)
-from .archive_tar import BLOCK, exact, tar_header, tar_members
+from .archive_tar import BLOCK, MAX_TAR_END, exact, tar_header, tar_members
 from .archive_zip import MAX_ZIP_ENTRIES, zip_directory, zip_members, zip_payload
 from .. import config
 from ..archive_formats import ARCHIVES, TAR_BY_CODEC, compression_signature, tar_signature
@@ -61,11 +61,16 @@ def archive_kind(path, head: bytes) -> str | None:
             with io.BufferedReader(DecodedReader(source, codec, length, MAX_EXPANDED,
                                                  input_limit=PROBE_BYTES), buffer_size=2 * BLOCK) as reader:
                 prefix = reader.read(2 * BLOCK)
-        if tar_signature(prefix):
-            if any(prefix[:BLOCK]):
-                tar_header(prefix[:BLOCK])
-            return TAR_BY_CODEC[codec]
-        return codec
+                if not tar_signature(prefix):
+                    return codec
+                if any(prefix[:BLOCK]):
+                    tar_header(prefix[:BLOCK])
+                    return TAR_BY_CODEC[codec]
+                # An empty TAR consists entirely of zero blocks, including its terminator.
+                trailing = reader.read(MAX_TAR_END - 2 * BLOCK + 1)
+                if len(trailing) % BLOCK or any(trailing):
+                    return codec
+                return TAR_BY_CODEC[codec]
     return None
 
 

@@ -8,9 +8,9 @@ import pytest
 
 from app.adapters import archives, archive_streams
 from app.adapters.identification import identify
-from app.archive_formats import ARCHIVES, validate_archive_options
+from app.archive_formats import ARCHIVES, TAR_BY_CODEC, validate_archive_options
 from app.registry import DIRECT_EDGES, INPUT_IDS, canonical_output
-from archive_fixtures import archive_inputs, invalid_archives, tar_sample
+from archive_fixtures import COMPRESS, archive_inputs, invalid_archives, tar_sample
 
 
 def test_archive_registry_and_aliases():
@@ -98,6 +98,16 @@ def test_zip_method_is_checked_before_opening_declarations(tmp_path, monkeypatch
 
     monkeypatch.setattr(zipfile.ZipFile, "open", unexpected_open)
     assert identify(source)["status"] == "unsupported"
+
+
+@pytest.mark.parametrize("codec", COMPRESS)
+def test_zero_prefix_identifies_only_complete_empty_tar(tmp_path, codec):
+    path = tmp_path / "stream"
+    for data in (bytes(1024) + b"content", bytes(32 * 1024)):
+        path.write_bytes(COMPRESS[codec](data))
+        assert identify(path)["format"] == codec
+    path.write_bytes(COMPRESS[codec](tar_sample([])))
+    assert identify(path)["format"] == TAR_BY_CODEC[codec]
 
 
 def test_archive_inputs_are_identified_by_content(tmp_path):
