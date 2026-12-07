@@ -21,7 +21,7 @@ The app also offers image metadata removal. Single-image conversions default to 
 
 For development builds, clone the repo and run `docker compose up -d --build` from the checkout. Open `http://localhost:8080` on the Docker host or use its private IP on your LAN. Stop the stack with `docker compose down`.
 
-For Dockge, create a lowercase `convert-a-tron` stack and paste [compose.dockge.yml](compose.dockge.yml) into the editor. Set `CONVERT_A_TRON_IMAGE` to an owner-approved immutable image reference such as `ghcr.io/endless1233214/convert-a-tron@sha256:<index-digest>`. Set `CONVERT_A_TRON_PORT` if port 8080 is occupied. To roll back, set the previous approved digest and redeploy the same configuration. [Qualification and rollback](docs/RELEASE.md)
+For Dockge, create a lowercase `convert-a-tron` stack and paste [compose.dockge.yml](compose.dockge.yml) into the editor. Set `CONVERT_A_TRON_IMAGE` to an owner-approved immutable image reference such as `ghcr.io/endless1233214/convert-a-tron@sha256:<index-digest>`. Set `CONVERT_A_TRON_PORT` if port 8080 is occupied. To roll back, select a previously approved, security-fixed digest with a compatible storage layout. [Qualification and rollback](docs/RELEASE.md)
 
 For a dedicated, administrator-verified disk scratch mount use [compose.disk.yml](compose.disk.yml). The standard Linux image requires Landlock ABI 3+ for conversion. See [disposable deployment qualification](docs/DEPLOYMENT.md) for both profiles and lifecycle testing instructions.
 

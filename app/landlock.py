@@ -14,7 +14,7 @@ READ_TREE = READ_FILE | READ_DIR
 JOB_ACCESS = (READ_TREE | WRITE_FILE | REMOVE_DIR | REMOVE_FILE | MAKE_DIR | MAKE_REG |
               MAKE_SOCK | MAKE_FIFO | TRUNCATE | REFER)
 RUNTIME_EXEC = ("/usr/bin", "/usr/lib", "/usr/lib64", "/usr/libexec", "/lib", "/lib64", "/opt/venv",
-                "/opt/ffmpeg/bin", "/opt/ffmpeg/lib")
+                "/opt/ffmpeg/bin", "/opt/ffmpeg/lib", "/opt/parser-libs/lib")
 RUNTIME_READ = (
     "/usr/share/fonts", "/usr/share/fontconfig", "/usr/share/libreoffice", "/usr/share/mime",
     "/usr/share/hunspell", "/usr/share/icu", "/usr/share/i18n", "/usr/share/zoneinfo",

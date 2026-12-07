@@ -10,7 +10,7 @@ Milestone 003 qualification adds identification of every supported input, the 12
 
 Milestone 004A adds production sandbox canaries and `disk-scratch.json` from a host-provisioned, bounded ext4 filesystem to each candidate's regression evidence. The milestone draft additionally runs the exact qualified amd64 archive through a longer endurance and a space-conditional large upload test. Review those separate artifacts, including skips, and distinguish results for upload and staging from actual conversion. [Disposable deployment qualification](DEPLOYMENT.md)
 
-The Docker rollback test runs the Dockge Compose definition with a temporary volume and networking disabled. It verifies health and image identity across the previous public image, the candidate, and the previous image again. It also checks that the temporary volume survives both transitions. The previous image only receives a health request and a benign volume marker.
+The Docker rollback test runs the Dockge Compose definition with a temporary volume and networking disabled. It verifies health and image identity across the candidate and a distinct local manifest created from the same runtime. It checks that the temporary volume survives both transitions.
 
 The gate requires both jobs to succeed and requires an Ubuntu and Python scan result for each candidate config digest plus an independent scan of bundled native components. HIGH and CRITICAL findings block release, including findings with no available fix. Tests, evidence generation, and artifact identity checks also fail closed. GitHub Actions saves scan, build, package, and test evidence as `qualification-amd64` and `qualification-arm64`; installable candidate archives are retained only after a successful gate. Review the report at the revision that was actually scanned.
 
@@ -37,7 +37,7 @@ Each architecture rehearses against a disposable loopback registry. The test int
 
 1. Record the current image index digest, Compose values, and relevant NAS storage configuration. Wait for active jobs to finish.
 2. Use a disposable Docker or TrueNAS test environment and unused port. Point the stack to an owner-approved index digest. Verify the health indicator and run representative conversions with benign files.
-3. Reapply the previous digest and values to verify rollback. Reuse only storage layouts whose compatibility was reviewed. Keep a backup of operator-managed configuration instead of relying on a floating tag.
+3. Rehearse rollback to a previously approved, security-fixed digest with a compatible reviewed storage layout. Suspend access while awaiting a corrected image if no such digest is available. Keep a backup of operator-managed configuration and record the immutable digest.
 4. Record the old and new digest, architecture, installed settings, and test results. Obtain owner authorization separately before application of the change on a production host.
 
 Catalog inclusion and publication are separate approval steps. See the [TrueNAS submission roadmap](ROADMAP.md#truenas-community-apps-submission-path).
