@@ -126,7 +126,9 @@ def main():
 
     engines = {}
     for name in ("/opt/ffmpeg/bin/ffmpeg", "/opt/ffmpeg/bin/ffprobe", "/usr/bin/pdftoppm", "/usr/bin/pdfsig",
-                 "/usr/lib/libreoffice/program/soffice.bin", "/usr/lib/libreoffice/program/libmergedlo.so"):
+                 "/usr/lib/libreoffice/program/soffice.bin", "/usr/lib/libreoffice/program/libmergedlo.so",
+                 "/usr/lib/libreoffice/program/xpdfimport", "/usr/lib/libreoffice/program/libpdfimportlo.so",
+                 "/usr/lib/libreoffice/program/libpdfiumlo.so", "/usr/lib/libreoffice/program/libpdffilterlo.so"):
         path = Path(name).resolve(strict=True)
         engines[name] = identity(path) | {"linked": linkage(path)}
     binaries = command("dpkg-query", "-W", "-f=${db:Status-Abbrev}\t${binary:Package}\t${source:Package}\t${Version}\n")

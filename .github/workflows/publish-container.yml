@@ -44,10 +44,6 @@ jobs:
     env:
       ARCH: ${{ matrix.arch }}
     steps:
-      - name: Hold production publishing pending parser and distribution review
-        run: |
-          echo 'Release held for Poppler CVE-2026-93653 and the independent security and HEVC distribution review.'
-          exit 1
       - name: Check out exact source revision
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -278,6 +274,10 @@ jobs:
       contents: read
       packages: write
     steps:
+      - name: Hold production publishing pending parser and distribution review
+        run: |
+          echo 'Release held for Poppler CVE-2026-93653 and the independent security and HEVC distribution review.'
+          exit 1
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false

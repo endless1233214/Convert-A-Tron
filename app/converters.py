@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import subprocess
 import warnings
 import zipfile
 from pathlib import Path
@@ -11,6 +10,7 @@ from pypdf import PdfReader, PdfWriter
 
 from . import config
 from .adapters import office
+from .adapters.common import run
 from .adapters.identification import identify
 from .formats import AUDIO_OUTPUTS, INPUT_FORMATS, conversion_for
 
@@ -27,12 +27,6 @@ VIDEO_CODECS = {"mp4": ("libx264", "aac"), "mov": ("libx264", "aac"),
                 "mkv": ("libx264", "aac"), "webm": ("libvpx-vp9", "libopus"),
                 "avi": ("mpeg4", "libmp3lame")}
 MAX_RENDER_DIMENSION = 1800
-
-
-def run(command: list[str]) -> None:
-    # The parent owns wall-clock timeout and kills the worker's process group.
-    subprocess.run(command, check=True, stdin=subprocess.DEVNULL,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def open_image(source: Path) -> Image.Image:
@@ -54,7 +48,12 @@ def convert_image(source: Path, destination: Path, output_format: str) -> None:
             image = background
         elif output_format in {"png", "bmp", "gif", "webp"} and image.mode not in {"1", "L", "P", "RGB", "RGBA"}:
             image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
-        image.save(destination, format=IMAGE_WRITERS.get(output_format, output_format.upper()))
+        output_type = IMAGE_WRITERS.get(output_format, output_format.upper())
+        image.save(destination, format=output_type)
+        with Image.open(destination, formats=[output_type]) as encoded:
+            if encoded.size != image.size:
+                raise ValueError("Unexpected image output geometry")
+            encoded.verify()
 
 
 def strip_image_metadata(source: Path, destination: Path) -> None:
@@ -63,6 +62,8 @@ def strip_image_metadata(source: Path, destination: Path) -> None:
         transparency = clean.info.get("transparency")
         clean.info.clear()
         clean.getexif().clear()
+        if original.format == "HEIF" and (max(clean.size) > 8192 or clean.width * clean.height > 16_000_000):
+            raise ValueError("HEIF metadata removal exceeds its encoder geometry limit")
         options = {"transparency": transparency} if transparency is not None else {}
         clean.save(destination, format=original.format, **options)
 
