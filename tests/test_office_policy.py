@@ -84,6 +84,8 @@ def test_odf_rejects_embedded_database_setting(tmp_path):
     assert identify_bytes(tmp_path, office_seed("odt", extra_parts={"settings.xml": settings}))["status"] == "identified"
     settings = settings.replace('cfg:name="PrinterName"', 'cfg:name="EmbeddedDatabaseName"')
     assert identify_bytes(tmp_path, office_seed("odt", extra_parts={"settings.xml": settings}))["status"] == "unsupported"
+    empty = settings.replace(">Sample</cfg:config-item>", "/>")
+    assert identify_bytes(tmp_path, office_seed("odt", extra_parts={"settings.xml": empty}))["status"] == "identified"
 
 
 def test_linked_picture_leaves_only_pdf_route(tmp_path, monkeypatch):
