@@ -18,6 +18,7 @@ MAX_LEGACY_DOCUMENT = 32 * MIB
 MAX_RTF_BYTES = 16 * MIB
 
 ODF_OFFICE = "urn:oasis:names:tc:opendocument:xmlns:office:1.0}"
+ODF_CONFIG = "urn:oasis:names:tc:opendocument:xmlns:config:1.0}"
 ODF_MANIFEST = "{urn:oasis:names:tc:opendocument:xmlns:manifest:1.0}"
 OOXML_TYPES = "{http://schemas.openxmlformats.org/package/2006/content-types}"
 OOXML_RELATIONSHIPS = "http://schemas.openxmlformats.org/package/2006/relationships}"
@@ -103,6 +104,8 @@ def inspect_package(archive: ZipFile, *, odf: bool) -> tuple[dict[str, str], boo
                 raise UnsupportedOffice("Office XML structure exceeds its limit")
             if in_scripts or local in ACTIVE_TAGS:
                 raise UnsupportedOffice("Active Office markup")
+            if odf and tag == ODF_CONFIG + "config-item" and attrs.get(ODF_CONFIG + "name") == "EmbeddedDatabaseName":
+                raise UnsupportedOffice("Embedded ODF databases are unsupported")
             if local == "scripts":
                 if tag != ODF_OFFICE + "scripts" or not odf or attrs:
                     raise UnsupportedOffice("Active Office markup")

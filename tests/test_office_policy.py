@@ -73,6 +73,19 @@ def test_office_package_rejects_active_parts_and_enforces_xml_bounds(tmp_path):
         assert identify_bytes(tmp_path, office_seed("odt", extra_parts=extra_parts))["status"] == "unsupported"
 
 
+def test_odf_rejects_embedded_database_setting(tmp_path):
+    settings = (
+        '<office:document-settings xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+        'xmlns:cfg="urn:oasis:names:tc:opendocument:xmlns:config:1.0">'
+        '<office:settings><cfg:config-item-set cfg:name="ooo:configuration-settings">'
+        '<cfg:config-item cfg:name="PrinterName" cfg:type="string">Sample</cfg:config-item>'
+        '</cfg:config-item-set></office:settings></office:document-settings>'
+    )
+    assert identify_bytes(tmp_path, office_seed("odt", extra_parts={"settings.xml": settings}))["status"] == "identified"
+    settings = settings.replace('cfg:name="PrinterName"', 'cfg:name="EmbeddedDatabaseName"')
+    assert identify_bytes(tmp_path, office_seed("odt", extra_parts={"settings.xml": settings}))["status"] == "unsupported"
+
+
 def test_linked_picture_leaves_only_pdf_route(tmp_path, monkeypatch):
     monkeypatch.setattr("app.registry.engine_available", lambda _: True)
     data = office_seed("odt", extra=(
