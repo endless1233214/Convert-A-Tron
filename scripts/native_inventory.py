@@ -4,8 +4,10 @@ import hashlib
 import json
 import os
 import platform
+import pyexpat
 import re
 import subprocess
+import sys
 from importlib.metadata import distribution, distributions
 from pathlib import Path
 
@@ -101,7 +103,6 @@ def main():
         ("libavif", "libavif", "aomedia", "libavif", feature["avif"]),
         ("libwebp", "libwebp", "google", "libwebp", feature["webp"]),
         ("libjpeg-turbo", "libjpeg", "libjpeg-turbo", "libjpeg-turbo", feature["libjpeg_turbo"]),
-        ("openjpeg", "libopenjp2", "uclouvain", "openjpeg", feature["jpg_2000"]),
         ("littlecms", "liblcms2", "littlecms", "little_cms", lcms_version),
         ("libtiff", "libtiff", "libtiff", "libtiff", feature["libtiff"]),
         ("libxcb", "libxcb", "x", "libxcb", build_versions["libxcb"]),
@@ -154,9 +155,28 @@ def main():
         raise ValueError("Pillow FreeType does not load the Ubuntu libpng")
     subprocess.run(["dpkg", "--compare-versions", png_owner["version"], "ge", "1.6.57-1ubuntu0.1"], check=True)
     png_evidence = {"artifact": png, "package": png_owner, "api_version": exported_string(png, "png_get_libpng_ver", None)}
+    openjpeg = bundled_lib(wheels, "libopenjp2")
+    imaging, = (item for item in wheels["Pillow"]["objects"] if Path(item["wheel_path"]).name.startswith("_imaging."))
+    openjpeg_alias = Path(openjpeg["wheel_path"]).name
+    if imaging["linked"].get(openjpeg_alias) != {key: openjpeg[key] for key in ("path", "sha256")}:
+        raise ValueError("Pillow JPEG 2000 does not load the verified OpenJPEG")
+    openjpeg_version = exported_string(openjpeg, "opj_version")
+    if openjpeg_version != feature["jpg_2000"]:
+        raise ValueError("Pillow JPEG 2000 feature and runtime versions disagree")
+    expat_consumer = Path(getattr(pyexpat, "__file__", sys.executable))
+    expat = linkage(expat_consumer)["libexpat.so.1"]
+    parser_owners = distro_ownership({openjpeg["path"], expat["path"]})
+    for artifact, package in ((openjpeg, "libopenjp2-7"), (expat, "libexpat1")):
+        if parser_owners[artifact["path"]]["package"].split(":")[0] != package:
+            raise ValueError(f"Unexpected package owns {artifact['path']}")
+    openjpeg_source = Path("/opt/parser-libs/share/openjpeg-source")
+    openjpeg_evidence = {"artifact": openjpeg, "package": parser_owners[openjpeg["path"]], "api_version": openjpeg_version,
+                         "source": {file.name: identity(file) for file in sorted(openjpeg_source.iterdir())}}
+    expat_evidence = {"artifact": expat, "package": parser_owners[expat["path"]],
+                      "api_version": pyexpat.EXPAT_VERSION, "consumer": identity(expat_consumer)}
     mapped = {fields[5] for line in Path("/proc/self/maps").read_text().splitlines()
               if len(fields := line.split(maxsplit=5)) == 6 and fields[5].startswith("/")}
-    parser_mappings = {freetype["path"], png["path"]} | brotli_paths
+    parser_mappings = {freetype["path"], png["path"], openjpeg["path"], expat["path"]} | brotli_paths
     if not parser_mappings <= mapped:
         raise ValueError("Loaded parser mappings do not match the verified library files")
 
@@ -202,7 +222,8 @@ def main():
                 for row in binaries.splitlines() for status, binary, source, version in [row.split("\t")]
                 if status.strip() == "ii"]
     resolved = {item["binary"].split(":")[0]: item["version"] for item in packages}
-    floors = {"libssl3t64": "3.5.5-1ubuntu3.8", "libexpat1": "2.7.4-1ubuntu0.4",
+    floors = {"libssl3t64": "3.5.5-1ubuntu3.8", "libexpat1": "2.7.4-1ubuntu0.5",
+              "libopenjp2-7": "2.5.4-1ubuntu0.2+cat1",
               "libxml2-16": "2.15.2+dfsg-0.1ubuntu0.3", "libaom3": "3.13.1-2ubuntu0.1"}
     for pkg in packages:
         floor = {"util-linux": "2.41.3-3ubuntu2.4", "perl": "5.40.1-7ubuntu0.5"}.get(pkg["source"])
@@ -223,6 +244,7 @@ def main():
                       "wheel_objects": wheels, "pillow_features": feature, "pillow_build_sboms": sboms,
                       "heif": heif, "avif_backends": backends, "brotli": brotli_evidence,
                       "png": png_evidence, "freetype_source": ft_provenance, "pdf_profile": pdf_profile,
+                      "openjpeg": openjpeg_evidence, "expat": expat_evidence,
                       "parser_mappings": sorted(parser_mappings),
                       "native_components": components}, indent=2))
 
