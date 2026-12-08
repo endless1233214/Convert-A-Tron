@@ -18,6 +18,15 @@ WORKDIR /build
 COPY scripts/build-freetype.sh scripts/freetype-release-key.asc /usr/local/src/
 RUN sh /usr/local/src/build-freetype.sh
 
+FROM $UBUNTU_IMAGE AS openjpeg-build
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential ca-certificates cmake curl debhelper dpkg-dev help2man patch \
+    liblcms2-dev libpng-dev libtiff-dev xz-utils zlib1g-dev
+WORKDIR /build
+COPY scripts/build-openjpeg.sh scripts/openjpeg-osv-2025-219.patch /usr/local/src/
+RUN sh /usr/local/src/build-openjpeg.sh
+
 FROM $UBUNTU_IMAGE
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -27,10 +36,11 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PATH=/opt/venv/bin:$PATH
 # Use the tiny unprivileged init to reap orphaned converter descendants,
 # not the Ubuntu base's unused Pebble service manager.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 python3-venv libseccomp2 tini \
+RUN --mount=type=bind,from=openjpeg-build,source=/out,target=/mnt/openjpeg \
+    apt-get update && apt-get install -y --no-install-recommends \
+    python3 python3-venv libseccomp2 tini libexpat1 \
     libaom3 libdav1d7 libmp3lame0 libvorbisenc2 libopus0 libx264-165 libvpx12 \
-    libx265-215 libopenjp2-7 libwebpmux3 libwebp7 libbrotli1 \
+    libx265-215 /mnt/openjpeg/libopenjp2-7.deb libwebpmux3 libwebp7 libbrotli1 \
     libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress \
     ca-certificates fonts-dejavu-core libpng16-16t64 libbz2-1.0 \
     && dpkg-query -W -f='${db:Status-Abbrev}\t${binary:Package}\t${source:Package}\n' \
@@ -43,6 +53,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=ffmpeg-build /opt/ffmpeg /opt/ffmpeg
 COPY --from=freetype-build /opt/parser-libs/lib/libfreetype.so.6* /opt/parser-libs/lib/
 COPY --from=freetype-build /opt/parser-libs/share/freetype-source /opt/parser-libs/share/freetype-source
+COPY --from=openjpeg-build /out/source /opt/parser-libs/share/openjpeg-source
 RUN ln -s /opt/ffmpeg/bin/ffmpeg /opt/ffmpeg/bin/ffprobe /usr/bin/
 WORKDIR /app
 COPY requirements.txt requirements.lock ./
