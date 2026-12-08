@@ -18,6 +18,7 @@ MAX_LEGACY_DOCUMENT = 32 * MIB
 MAX_RTF_BYTES = 16 * MIB
 
 ODF_OFFICE = "urn:oasis:names:tc:opendocument:xmlns:office:1.0}"
+ODF_CONFIG = "urn:oasis:names:tc:opendocument:xmlns:config:1.0}"
 ODF_MANIFEST = "{urn:oasis:names:tc:opendocument:xmlns:manifest:1.0}"
 OOXML_TYPES = "{http://schemas.openxmlformats.org/package/2006/content-types}"
 OOXML_RELATIONSHIPS = "http://schemas.openxmlformats.org/package/2006/relationships}"
@@ -84,12 +85,15 @@ def inspect_package(archive: ZipFile, *, odf: bool) -> tuple[dict[str, str], boo
         field = []
         field_length = 0
         in_scripts = False
+        in_embedded_database_setting = False
 
         def reject_declaration(*_args):
             raise UnsupportedOffice("External or custom XML declarations")
 
         def start(tag, attrs):
-            nonlocal elements, linked_media, in_scripts
+            nonlocal elements, linked_media, in_scripts, in_embedded_database_setting
+            if in_embedded_database_setting:
+                raise UnsupportedOffice("Embedded ODF databases are unsupported")
             local = tag.rsplit("}", 1)[-1].casefold()
             if not stack:
                 roots[name] = tag
@@ -103,6 +107,9 @@ def inspect_package(archive: ZipFile, *, odf: bool) -> tuple[dict[str, str], boo
                 raise UnsupportedOffice("Office XML structure exceeds its limit")
             if in_scripts or local in ACTIVE_TAGS:
                 raise UnsupportedOffice("Active Office markup")
+            if odf and tag == ODF_CONFIG + "config-item" and attrs.get(ODF_CONFIG + "name") == "EmbeddedDatabaseName":
+                # Writer emits an empty setting for documents with no embedded database.
+                in_embedded_database_setting = True
             if local == "scripts":
                 if tag != ODF_OFFICE + "scripts" or not odf or attrs:
                     raise UnsupportedOffice("Active Office markup")
@@ -145,6 +152,8 @@ def inspect_package(archive: ZipFile, *, odf: bool) -> tuple[dict[str, str], boo
 
         def text(value):
             nonlocal field_length
+            if in_embedded_database_setting and value:
+                raise UnsupportedOffice("Embedded ODF databases are unsupported")
             if in_scripts and value.strip():
                 raise UnsupportedOffice("Active ODF scripts")
             if stack and stack[-1] in {"instrtext", "f", "definedname"}:
@@ -154,7 +163,8 @@ def inspect_package(archive: ZipFile, *, odf: bool) -> tuple[dict[str, str], boo
                 field.append(value)
 
         def end(_tag):
-            nonlocal field_length, in_scripts
+            nonlocal field_length, in_scripts, in_embedded_database_setting
+            in_embedded_database_setting = False
             local = stack.pop()
             if local == "scripts":
                 in_scripts = False
