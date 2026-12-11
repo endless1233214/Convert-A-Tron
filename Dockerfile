@@ -24,7 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential ca-certificates cmake curl debhelper dpkg-dev help2man patch \
     liblcms2-dev libpng-dev libtiff-dev xz-utils zlib1g-dev
 WORKDIR /build
-COPY scripts/build-openjpeg.sh scripts/openjpeg-osv-2025-219.patch /usr/local/src/
+COPY scripts/build-openjpeg.sh scripts/openjpeg-osv-2025-219.patch scripts/openjpeg-header-allocation.patch /usr/local/src/
 RUN sh /usr/local/src/build-openjpeg.sh
 
 FROM $UBUNTU_IMAGE AS office-build
@@ -35,7 +35,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libfontconfig-dev libfreetype-dev libglib2.0-dev libharfbuzz-dev libicu-dev libjpeg-dev \
     liblcms2-dev libnss3-dev libopenjp2-7-dev libpng-dev libxml2-utils meson ninja-build
 WORKDIR /build
-COPY scripts/build-office-pdfium.sh scripts/libreoffice-pdfium-agg.patch scripts/libreoffice-ppa.asc /usr/local/src/
+COPY scripts/build-office-pdfium.sh scripts/libreoffice-pdfium-agg.patch scripts/libreoffice-pdfium-parser.patch scripts/libreoffice-ppa.asc /usr/local/src/
 RUN bash /usr/local/src/build-office-pdfium.sh
 
 
@@ -50,13 +50,15 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # not the Ubuntu base's unused Pebble service manager.
 RUN --mount=type=bind,from=openjpeg-build,source=/out,target=/mnt/openjpeg \
     --mount=type=bind,from=office-build,source=/out,target=/mnt/office \
-    office_version=$(cat /mnt/office/version) \
+    apt-get update -o APT::Update::Error-Mode=any \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && office_version=$(cat /mnt/office/version) \
     && printf '%s\n' 'deb [signed-by=/mnt/office/ppa.asc] https://ppa.launchpadcontent.net/libreoffice/ppa/ubuntu resolute main' \
         > /etc/apt/sources.list.d/libreoffice-build.list \
     && printf '%s\n' 'Package: src:libreoffice' 'Pin: origin "ppa.launchpadcontent.net"' 'Pin-Priority: 501' '' \
         'Package: *' 'Pin: origin "ppa.launchpadcontent.net"' 'Pin-Priority: -1' \
         > /etc/apt/preferences.d/libreoffice-build \
-    && apt-get update && apt-get install -y --no-install-recommends \
+    && apt-get update -o APT::Update::Error-Mode=any && apt-get install -y --no-install-recommends \
     python3 python3-venv libseccomp2 tini libexpat1 \
     libaom3 libdav1d7 libmp3lame0 libvorbisenc2 libopus0 libx264-165 libvpx12 \
     libx265-215 /mnt/openjpeg/libopenjp2-7.deb libwebpmux3 libwebp7 libbrotli1 libpng16-16t64 libbz2-1.0 \

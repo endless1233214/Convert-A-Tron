@@ -34,9 +34,11 @@ def build(runtime, inventory):
                                          "hashes": [{"alg": "SHA-256", "content": inventory["freetype_source"][archive]["sha256"]}]}])
     if pdfium_evidence := inventory.get("pdfium"):
         pdfium, = (item for item in components if item["name"] == "pdfium")
-        fix = pdfium_evidence["security_commit"]
-        pdfium["pedigree"] = {"patches": [{"type": "security",
-                                          "diff": {"url": f"https://pdfium.googlesource.com/pdfium.git/+/{fix}"}}]}
+        pdfium["pedigree"] = {"patches": [
+            {"type": "security", "diff": {"url": f"https://pdfium.googlesource.com/pdfium.git/+/{fix}"},
+             "resolves": [{"type": "security", "id": cve, "source": {"name": "CVE", "url": "https://www.cve.org"}}]}
+            for cve, fix in pdfium_evidence["security_fixes"].items()
+        ]}
         pdfium["properties"].append({"name": "cat:source-archive-sha256",
                                      "value": "a3624f6f0ac46a7e190969d405aa7a07dbc342baf69f81192487575bf64055a5"})
     metadata = {"properties": [{"name": f"cat:{key}", "value": inventory[key]} for key in ("revision", "manifest", "config", "machine")]}

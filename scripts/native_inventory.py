@@ -235,7 +235,7 @@ def main():
     pdfium_evidence = {
         "artifact": pdfium,
         "version": (office_source / "pdfium-version").read_text().strip(),
-        "security_commit": (office_source / "upstream-fix").read_text().strip(),
+        "security_fixes": dict(line.split() for line in (office_source / "upstream-fixes.tsv").read_text().splitlines()),
         "source": {file.relative_to(office_source).as_posix(): identity(file)
                    for file in sorted(office_source.rglob("*")) if file.is_file()},
     }
@@ -249,7 +249,7 @@ def main():
                 if status.strip() == "ii"]
     resolved = {item["binary"].split(":")[0]: item["version"] for item in packages}
     floors = {"libssl3t64": "3.5.5-1ubuntu3.8", "libexpat1": "2.7.4-1ubuntu0.5",
-              "libopenjp2-7": "2.5.4-1ubuntu0.2+cat1",
+              "libopenjp2-7": "2.5.4-1ubuntu0.2+cat2",
               "libxml2-16": "2.15.2+dfsg-0.1ubuntu0.3", "libaom3": "3.13.1-2ubuntu0.1"}
     for pkg in packages:
         floor = {"util-linux": "2.41.3-3ubuntu2.4", "perl": "5.40.1-7ubuntu0.5"}.get(pkg["source"])
