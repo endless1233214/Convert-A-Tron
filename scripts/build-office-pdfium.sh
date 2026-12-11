@@ -34,12 +34,15 @@ download https://dev-www.libreoffice.org/src/pdfium-8073.tar.bz2 a3624f6f0ac46a7
 tar -xJf "$prefix.orig.tar.xz" --strip-components=1 -C libreoffice
 tar -xJf "libreoffice_$release.debian.tar.xz" -C packaging
 backport="$scripts/libreoffice-pdfium-agg.patch"
+parser_backport="$scripts/libreoffice-pdfium-parser.patch"
 printf '%s  %s\n' abcc6e84fc2dabfa45597555ca116c007ea756f1e2242a36994e9171f9047e8e "$backport" | sha256sum -c -
+printf '%s  %s\n' 934983cd64dc693e10858674d68171f953605f22dd02a3998eb87d94db0b0a08 "$parser_backport" | sha256sum -c -
 
 (
     cd libreoffice
     patch --batch --forward --fuzz=0 -p1 < ../packaging/debian/patches/pdfium-ports.diff
     patch --batch --forward --fuzz=0 -p1 < "$backport"
+    patch --batch --forward --fuzz=0 -p1 < "$parser_backport"
     # Retain the linked AGG functions for inspection before stripping.
     export DEB_BUILD_MAINT_OPTIONS="hardening=+all optimize=-lto"
     eval "$(dpkg-buildflags --export=sh)"
@@ -66,7 +69,7 @@ mkdir -p "$evidence"
 # Preserve the package's exact-version dependency contract. Record its local
 # modification explicitly and update dpkg's checksum for the replaced file.
 sha256sum "$core" "$shipped" "$prefix.orig.tar.xz" "libreoffice_$release.debian.tar.xz" \
-    "libreoffice_$release.dsc" tarballs/pdfium-8073.tar.bz2 "$backport" > "$evidence/inputs.sha256"
+    "libreoffice_$release.dsc" tarballs/pdfium-8073.tar.bz2 "$backport" "$parser_backport" > "$evidence/inputs.sha256"
 exports() {
     nm -D --defined-only "$1" | awk '$3 ~ /^(FPDF|FORM_|FSDK_)/ {print $3}' | sort -u
 }
@@ -90,6 +93,14 @@ reset_symbol=_ZN6pdfium3agg10outline_aa5resetEv
 objdump -dl --disassemble="$reset_symbol" "$rebuilt" > "$evidence/agg-reset.txt"
 grep -F "<$reset_symbol>:" "$evidence/agg-reset.txt"
 grep -F 'agg_rasterizer_scanline_aa.cpp:' "$evidence/agg-reset.txt"
+for patch_name in cve-2026-148027 cve-2026-147995 cve-2026-121113; do
+    patch --batch --reverse --dry-run --fuzz=0 -p0 -d "$pdfium_tree" \
+        -i "$PWD/libreoffice/external/pdfium/$patch_name.patch"
+done
+for parser_source in core/fxcodec/jpeg/libjpeg_scanline_decoder core/fpdfapi/parser/object_tree_traversal_util; do
+    sha256sum "$pdfium_tree/$parser_source.cpp" "$pdfium_tree/$parser_source.h" \
+        "libreoffice/workdir/GenCxxObject/UnpackedTarball/pdfium/$parser_source.o"
+done > "$evidence/compiled-parsers.sha256"
 readelf -d "$rebuilt" > "$evidence/linkage.txt"
 grep -F '[libopenjp2.so.7]' "$evidence/linkage.txt"
 readelf -n "$rebuilt" > "$evidence/build-id.txt"
@@ -110,13 +121,18 @@ test "$(sha256sum "$shipped" | cut -d ' ' -f 1)" != "$(awk 'NR == 2 {print $1}' 
     mv DEBIAN/md5sums.updated DEBIAN/md5sums
     sha256sum "$relative" | sed 's@  usr/@  /usr/@' > "$evidence/runtime.sha256"
 )
-printf 'X-Convert-A-Tron-PDFium: CVE-2026-110155 58e11305710a506ce3369581662eeb14440639cf\n' >> package/DEBIAN/control
+printf 'X-Convert-A-Tron-PDFium: CVE-2026-110155 CVE-2026-121113 CVE-2026-147995 CVE-2026-148027\n' >> package/DEBIAN/control
 dpkg-deb --build --root-owner-group package /out/libreoffice-core.deb
 sha256sum /out/libreoffice-core.deb > "$evidence/rebuilt-package.sha256"
 printf '4:%s\n' "$release" > /out/version
 printf '%s\n' '8073' > "$evidence/pdfium-version"
-printf '%s\n' '58e11305710a506ce3369581662eeb14440639cf' > "$evidence/upstream-fix"
-install -m 0644 "$backport" "$0" "libreoffice_$release.dsc" \
+cat > "$evidence/upstream-fixes.tsv" <<'FIXES'
+CVE-2026-110155	58e11305710a506ce3369581662eeb14440639cf
+CVE-2026-121113	4150fb564e0d83109f33a06385d22bb13cc3cd97
+CVE-2026-147995	1799c8d533c83a39ffb1af7a25e6a4463c685ed4
+CVE-2026-148027	4f93283fe3564aa8e5ef77f1b98969b1d9e2e5ac
+FIXES
+install -m 0644 "$backport" "$parser_backport" "$0" "libreoffice_$release.dsc" \
     libreoffice/COPYING libreoffice/COPYING.LGPL libreoffice/COPYING.MPL "$evidence/"
 mkdir "$evidence/pdfium-notices"
 (
