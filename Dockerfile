@@ -65,6 +65,10 @@ RUN --mount=type=bind,from=openjpeg-build,source=/out,target=/mnt/openjpeg \
     /mnt/office/libreoffice-core.deb "libreoffice-writer=$office_version" \
     "libreoffice-calc=$office_version" "libreoffice-impress=$office_version" \
     poppler-utils ca-certificates fonts-dejavu-core \
+    && dpkg-query -W -f='${db:Status-Abbrev}\t${binary:Package}\t${source:Package}\n' \
+       | awk '$1 == "ii" && $3 == "glibc" { print $2 }' \
+       | xargs -r apt-get install -y --only-upgrade \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge 2.43-2ubuntu2.8 \
     && sha256sum -c /mnt/office/evidence/runtime.sha256 \
     && rm /etc/apt/sources.list.d/libreoffice-build.list /etc/apt/preferences.d/libreoffice-build \
     && rm -f /usr/bin/pebble \
