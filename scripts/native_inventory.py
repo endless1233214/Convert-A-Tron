@@ -217,6 +217,32 @@ def main():
     for name in base_engines + (poppler_commands if pdf_profile == "full" else ()):
         path = Path(name).resolve(strict=True)
         engines[name] = identity(path) | {"linked": linkage(path)}
+    pdfium_library = "/usr/lib/libreoffice/program/libpdfiumlo.so"
+    pdfium = engines[pdfium_library]
+    office_source = Path("/opt/parser-libs/share/libreoffice-source")
+    expected_pdfium, expected_path = (office_source / "runtime.sha256").read_text().split()
+    if expected_path != pdfium_library or expected_pdfium != pdfium["sha256"]:
+        raise ValueError("The installed PDFium ELF differs from the linked, rebuilt ELF")
+    pdfium_paths = {str(path) for base in (Path("/usr/lib"), Path("/opt"))
+                    for path in base.rglob("libpdfium*.so*") if path.is_file() or path.is_symlink()}
+    if pdfium_paths != {pdfium_library}:
+        raise ValueError(f"Unexpected PDFium library paths: {sorted(pdfium_paths)}")
+    if pdfium["linked"]["libopenjp2.so.7"] != {key: openjpeg[key] for key in ("path", "sha256")}:
+        raise ValueError("LibreOffice PDFium does not use the verified OpenJPEG")
+    ctypes.CDLL(pdfium_library)
+    if pdfium_library not in {line.split(maxsplit=5)[-1] for line in Path("/proc/self/maps").read_text().splitlines()}:
+        raise ValueError("The verified PDFium ELF was not mapped")
+    pdfium_evidence = {
+        "artifact": pdfium,
+        "version": (office_source / "pdfium-version").read_text().strip(),
+        "security_commit": (office_source / "upstream-fix").read_text().strip(),
+        "source": {file.relative_to(office_source).as_posix(): identity(file)
+                   for file in sorted(office_source.rglob("*")) if file.is_file()},
+    }
+    components.append({"name": "pdfium", "vendor": "chromium", "product": "pdfium",
+                       "version_reported": pdfium_evidence["version"],
+                       "artifact": pdfium, "linkage": "LibreOffice rebuilt AGG renderer"})
+
     binaries = command("dpkg-query", "-W", "-f=${db:Status-Abbrev}\t${binary:Package}\t${source:Package}\t${Version}\n")
     packages = [{"binary": binary, "source": source, "version": version}
                 for row in binaries.splitlines() for status, binary, source, version in [row.split("\t")]
@@ -244,7 +270,7 @@ def main():
                       "wheel_objects": wheels, "pillow_features": feature, "pillow_build_sboms": sboms,
                       "heif": heif, "avif_backends": backends, "brotli": brotli_evidence,
                       "png": png_evidence, "freetype_source": ft_provenance, "pdf_profile": pdf_profile,
-                      "openjpeg": openjpeg_evidence, "expat": expat_evidence,
+                      "openjpeg": openjpeg_evidence, "expat": expat_evidence, "pdfium": pdfium_evidence,
                       "parser_mappings": sorted(parser_mappings),
                       "native_components": components}, indent=2))
 
