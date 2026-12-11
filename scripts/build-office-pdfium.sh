@@ -76,15 +76,33 @@ test -s "$evidence/upstream-api.txt"
 comm -23 "$evidence/upstream-api.txt" "$evidence/rebuilt-api.txt" > "$evidence/missing-api.txt"
 test ! -s "$evidence/missing-api.txt"
 
-objdump -d --disassemble=_ZN3agg10outline_aa5resetEv "$rebuilt" > "$evidence/agg-reset.txt"
-grep -F '<_ZN3agg10outline_aa5resetEv>:' "$evidence/agg-reset.txt"
-grep -E '(7fffffff|2147483647)' "$evidence/agg-reset.txt"
+# Verify the exact patch in gbuild's compiled tree, then associate its object
+# with the linked library. An immediate constant alone is insufficient because
+# the unpatched bounding-box initialization also uses the same value.
+pdfium_tree=libreoffice/workdir/UnpackedTarball/pdfium
+agg_source=third_party/agg23/agg_rasterizer_scanline_aa
+patch --batch --reverse --dry-run --fuzz=0 -p0 -d "$pdfium_tree" \
+    -i "$PWD/libreoffice/external/pdfium/cve-2026-110155-agg.patch"
+test "$(grep -Fc 'm_cur_cell.set(0x7FFFFFFF, 0x7FFFFFFF, 0, 0);' "$pdfium_tree/$agg_source.cpp")" -eq 2
+sha256sum "$pdfium_tree/$agg_source.cpp" \
+    "libreoffice/workdir/GenCxxObject/UnpackedTarball/pdfium/$agg_source.o" > "$evidence/compiled-agg.sha256"
+reset_symbol=_ZN6pdfium3agg10outline_aa5resetEv
+objdump -dl --disassemble="$reset_symbol" "$rebuilt" > "$evidence/agg-reset.txt"
+grep -F "<$reset_symbol>:" "$evidence/agg-reset.txt"
+grep -F 'agg_rasterizer_scanline_aa.cpp:' "$evidence/agg-reset.txt"
 readelf -d "$rebuilt" > "$evidence/linkage.txt"
 grep -F '[libopenjp2.so.7]' "$evidence/linkage.txt"
 readelf -n "$rebuilt" > "$evidence/build-id.txt"
 dpkg-query -W -f='${binary:Package}\t${Version}\n' > "$evidence/build-packages.txt"
 install -m 0644 "$rebuilt" "$shipped"
 strip --strip-unneeded "$shipped"
+build_id=$(awk '/Build ID:/ {print $3}' "$evidence/build-id.txt")
+stripped_build_id=$(readelf -n "$shipped" | awk '/Build ID:/ {print $3}')
+if [[ -z "$build_id" || "$build_id" != "$stripped_build_id" ]]; then
+    echo 'Rebuilt PDFium Build ID was missing or changed during stripping' >&2
+    exit 1
+fi
+test "$(sha256sum "$shipped" | cut -d ' ' -f 1)" != "$(awk 'NR == 2 {print $1}' "$evidence/inputs.sha256")"
 (
     cd package
     awk -v replaced="$relative" '$2 != replaced' DEBIAN/md5sums > DEBIAN/md5sums.updated
