@@ -121,7 +121,7 @@ install -m 0644 "$backport" "$0" "libreoffice_$release.dsc" \
 mkdir "$evidence/pdfium-notices"
 (
     cd libreoffice/workdir/UnpackedTarball/pdfium
-    find . -type f \( -iname 'LICENSE*' -o -name COPYING -o -name README.pdfium \) \
-        -exec cp --parents -- '{}' "$evidence/pdfium-notices" \+
+    find . -type f \( -iname 'LICENSE*' -o -iname 'copying*' -o -name README.pdfium \) \
+        -exec cp --parents --target-directory="$evidence/pdfium-notices" -- '{}' +
 )
 install -m 0644 "$scripts/libreoffice-ppa.asc" /out/ppa.asc
