@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 def component(name, vendor, product, raw, artifact, linkage):
-    release = re.search(r"\d+(?:\.\d+)+", raw)
+    release = re.search(r"\d+(?:\.\d+)+|\A\d+\Z", raw)
     if release is None:
         raise ValueError(f"No release reported by {name}")
     version = release[0]
@@ -32,6 +32,15 @@ def build(runtime, inventory):
                     externalReferences=[{"type": "distribution",
                                          "url": f"https://download.savannah.gnu.org/releases/freetype/{archive}",
                                          "hashes": [{"alg": "SHA-256", "content": inventory["freetype_source"][archive]["sha256"]}]}])
+    if pdfium_evidence := inventory.get("pdfium"):
+        pdfium, = (item for item in components if item["name"] == "pdfium")
+        pdfium["pedigree"] = {"patches": [
+            {"type": "security", "diff": {"url": f"https://pdfium.googlesource.com/pdfium.git/+/{fix}"},
+             "resolves": [{"type": "security", "id": cve, "source": {"name": "CVE", "url": "https://www.cve.org"}}]}
+            for cve, fix in pdfium_evidence["security_fixes"].items()
+        ]}
+        pdfium["properties"].append({"name": "cat:source-archive-sha256",
+                                     "value": "a3624f6f0ac46a7e190969d405aa7a07dbc342baf69f81192487575bf64055a5"})
     metadata = {"properties": [{"name": f"cat:{key}", "value": inventory[key]} for key in ("revision", "manifest", "config", "machine")]}
     return {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1, "metadata": metadata, "components": components}
 

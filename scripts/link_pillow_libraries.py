@@ -21,7 +21,7 @@ def distro_library(package, floor, *sonames):
 def main():
     decoder, common = distro_library("libbrotli1", "1.2.0-3ubuntu0.1", "libbrotlidec.so.1", "libbrotlicommon.so.1")
     png, = distro_library("libpng16-16t64", "1.6.57-1ubuntu0.1", "libpng16.so.16")
-    openjpeg, = distro_library("libopenjp2-7", "2.5.4-1ubuntu0.2+cat1", "libopenjp2.so.7")
+    openjpeg, = distro_library("libopenjp2-7", "2.5.4-1ubuntu0.2+cat2", "libopenjp2.so.7")
     freetype = Path("/opt/parser-libs/lib/libfreetype.so.6").resolve(strict=True)
     wheel = distribution("Pillow")
     record, = (Path(wheel.locate_file(file)) for file in wheel.files if file.name == "RECORD")

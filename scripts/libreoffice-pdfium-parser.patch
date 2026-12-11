@@ -1,0 +1,257 @@
+Description: Backport upstream corrections for compiled PDFium JPEG and object traversal code.
+Forwarded: not-needed
+
+--- a/external/pdfium/UnpackedTarball_pdfium.mk
++++ b/external/pdfium/UnpackedTarball_pdfium.mk
+@@ -35,6 +35,9 @@
+ # Hide bundled FreeType symbols
+ pdfium_patches += freetype-hidden-visibility.patch
+ pdfium_patches += cve-2026-110155-agg.patch
++pdfium_patches += cve-2026-121113.patch
++pdfium_patches += cve-2026-147995.patch
++pdfium_patches += cve-2026-148027.patch
+ 
+ $(eval $(call gb_UnpackedTarball_UnpackedTarball,pdfium))
+ 
+--- /dev/null
++++ b/external/pdfium/cve-2026-121113.patch
+@@ -0,0 +1,65 @@
++Origin: upstream, https://pdfium.googlesource.com/pdfium/+/4150fb564e0d83109f33a06385d22bb13cc3cd97
++Bug: https://www.cve.org/CVERecord?id=CVE-2026-121113
++
++--- core/fxcodec/jpeg/libjpeg_scanline_decoder.cpp
+++++ core/fxcodec/jpeg/libjpeg_scanline_decoder.cpp
++@@ -326,22 +326,30 @@
++ 
++ void LibjpegScanlineDecoder::PatchUpKnownBadHeaderWithInvalidHeight(
++     size_t dimension_offset) {
++-  DCHECK(src_span_.size() > dimension_offset + 1u);
++-  auto pData = GetWritableSrcData().subspan(dimension_offset);
++-  pData[0] = (orig_height_ >> 8) & 0xff;
++-  pData[1] = orig_height_ & 0xff;
+++  auto corrected_span = GetWritableSrcData().subspan(dimension_offset);
+++  corrected_span[0] = (orig_height_ >> 8) & 0xff;
+++  corrected_span[1] = orig_height_ & 0xff;
++ }
++ 
++ void LibjpegScanlineDecoder::PatchUpTrailer() {
++-  auto pData = GetWritableSrcData();
++-  pData[src_span_.size() - 2] = 0xff;
++-  pData[src_span_.size() - 1] = 0xd9;
+++  if (src_span_.size() < 2) {
+++    return;
+++  }
+++  auto trailer_span = src_span_.last<2>();
+++  if (trailer_span[0] == 0xff && trailer_span[1] == 0xd9) {
+++    return;
+++  }
+++  auto corrected_trailer_span = GetWritableSrcData().last<2>();
+++  corrected_trailer_span[0] = 0xff;
+++  corrected_trailer_span[1] = 0xd9;
++ }
++ 
++ pdfium::span<uint8_t> LibjpegScanlineDecoder::GetWritableSrcData() {
++-  // SAFETY: const_cast<> doesn't change size.
++-  return UNSAFE_BUFFERS(
++-      pdfium::span(const_cast<uint8_t*>(src_span_.data()), src_span_.size()));
+++  if (corrected_src_data_.empty()) {
+++    corrected_src_data_.assign(src_span_.begin(), src_span_.end());
+++    src_span_ = corrected_src_data_;
+++  }
+++  return corrected_src_data_;
++ }
++ 
++ // static
++--- core/fxcodec/jpeg/libjpeg_scanline_decoder.h
+++++ core/fxcodec/jpeg/libjpeg_scanline_decoder.h
++@@ -56,7 +56,7 @@
++   bool HasKnownBadHeaderWithInvalidHeight(size_t dimension_offset) const;
++   bool IsSofSegment(size_t marker_offset) const;
++   void PatchUpKnownBadHeaderWithInvalidHeight(size_t dimension_offset);
++-  // Patch up the JPEG trailer, even if it is correct.
+++  // Patch up the JPEG trailer if missing.
++   void PatchUpTrailer();
++   pdfium::span<uint8_t> GetWritableSrcData();
++ 
++@@ -66,6 +66,7 @@
++   static constexpr size_t kSofMarkerByteOffset = 5;
++ 
++   JpegCommon common_ = {};
+++  DataVector<uint8_t> corrected_src_data_;  // Must outlive `src_span_`.
++   pdfium::raw_span<const uint8_t> src_span_;
++   DataVector<uint8_t> scanline_buf_;
++   bool decompress_created_ = false;
+--- /dev/null
++++ b/external/pdfium/cve-2026-147995.patch
+@@ -0,0 +1,93 @@
++Origin: upstream, https://pdfium.googlesource.com/pdfium/+/1799c8d533c83a39ffb1af7a25e6a4463c685ed4
++Bug: https://www.cve.org/CVERecord?id=CVE-2026-147995
++
++--- core/fpdfapi/parser/object_tree_traversal_util.cpp
+++++ core/fpdfapi/parser/object_tree_traversal_util.cpp
++@@ -29,18 +29,10 @@
++       : document_(document) {
++     const CPDF_Parser* parser = document_->GetParser();
++     const CPDF_Dictionary* trailer = parser ? parser->GetTrailer() : nullptr;
++-    const CPDF_Dictionary* root = trailer ? trailer : document_->GetRoot();
++-    const uint32_t root_object_number =
++-        trailer ? parser->GetTrailerObjectNumber() : root->GetObjNum();
++-    // If `root` is a trailer, then it may not have an object number, as many
++-    // trailers are inlined.
++-    if (root_object_number) {
++-      referenced_objects_[root_object_number] = 1;
++-      object_number_map_[root] = root_object_number;
++-    }
++-
++-    object_queue_.push(pdfium::WrapRetain(root));
++-    seen_objects_.insert(root);
+++    if (trailer) {
+++      EnqueueRoot(pdfium::WrapRetain(trailer),
+++                  parser->GetTrailerObjectNumber());
+++    }
++   }
++   ~ObjectTreeTraverser() = default;
++ 
++@@ -56,8 +48,19 @@
++     uint32_t referenced_object_number;
++   };
++ 
++-  std::vector<ReferenceEntry> GetReferenceEntries() {
++-    std::vector<ReferenceEntry> reference_entries;
+++  void EnqueueRoot(RetainPtr<const CPDF_Dictionary> root,
+++                   uint32_t root_object_number) {
+++    if (!root || !seen_objects_.insert(root.Get()).second) {
+++      return;
+++    }
+++    if (root_object_number) {
+++      referenced_objects_[root_object_number] = 1;
+++      object_number_map_[root.Get()] = root_object_number;
+++    }
+++    object_queue_.push(std::move(root));
+++  }
+++
+++  void DrainObjectQueue(std::vector<ReferenceEntry>* reference_entries) {
++     while (!object_queue_.empty()) {
++       RetainPtr<const CPDF_Object> current_object = object_queue_.front();
++       object_queue_.pop();
++@@ -94,7 +97,7 @@
++           // Unlike the other object types, CPDF_Reference can point at nullptr.
++           if (referenced_object) {
++             CHECK(referenced_object_number);
++-            reference_entries.push_back(
+++            reference_entries->push_back(
++                 {ref_object_number, referenced_object_number});
++             PushNewObject(ref_object, referenced_object);
++           }
++@@ -114,6 +117,19 @@
++           break;
++         }
++       }
+++    }
+++  }
+++
+++  std::vector<ReferenceEntry> GetReferenceEntries() {
+++    std::vector<ReferenceEntry> reference_entries;
+++    DrainObjectQueue(&reference_entries);
+++
+++    // Also traverse the catalog if it was not reached from the trailer
+++    // (e.g. if the trailer's `/Root` was missing, null, or diverged).
+++    const CPDF_Dictionary* catalog = document_->GetRoot();
+++    if (catalog && !pdfium::Contains(seen_objects_, catalog)) {
+++      EnqueueRoot(pdfium::WrapRetain(catalog), catalog->GetObjNum());
+++      DrainObjectQueue(&reference_entries);
++     }
++     return reference_entries;
++   }
++--- core/fpdfapi/parser/object_tree_traversal_util.h
+++++ core/fpdfapi/parser/object_tree_traversal_util.h
++@@ -11,9 +11,8 @@
++ 
++ class CPDF_Document;
++ 
++-// Traverses `document` starting with its trailer, if it has one, or starting at
++-// the catalog, which always exists. The trailer should have a reference to the
++-// catalog. The traversal avoids cycles.
+++// Traverses `document` starting with its trailer, if it has one, and also from
+++// the catalog if not reached from the trailer. The traversal avoids cycles.
++ // Returns all the PDF objects (not CPDF_Objects) the traversal reached as a set
++ // of object numbers.
++ std::set<uint32_t> GetObjectsWithReferences(const CPDF_Document* document);
+--- /dev/null
++++ b/external/pdfium/cve-2026-148027.patch
+@@ -0,0 +1,75 @@
++Origin: upstream, https://pdfium.googlesource.com/pdfium/+/4f93283fe3564aa8e5ef77f1b98969b1d9e2e5ac
++Bug: https://www.cve.org/CVERecord?id=CVE-2026-148027
++
++--- core/fxcodec/jpeg/libjpeg_scanline_decoder.cpp
+++++ core/fxcodec/jpeg/libjpeg_scanline_decoder.cpp
++@@ -235,25 +235,59 @@
++ }
++ 
++ bool LibjpegScanlineDecoder::Rewind() {
++-  if (started_) {
++-    jpeg_common_destroy_decompress(&common_);
+++  if (started_ || !decompress_created_) {
+++    const int expected_orig_width = orig_width_;
+++    const int expected_orig_height = orig_height_;
+++    const int expected_output_width = output_width_;
+++    const int expected_output_height = output_height_;
+++    const int expected_comps = comps_;
+++    const uint32_t expected_scale_denom = scale_denom_;
+++    const bool expected_bgr = scanlines_are_bgr_;
+++
+++    if (decompress_created_) {
+++      jpeg_common_destroy_decompress(&common_);
+++      decompress_created_ = false;
+++    }
++     if (!InitDecode(/*bAcceptKnownBadHeader=*/false)) {
++       return false;
++     }
++-  }
+++    if (orig_width_ != expected_orig_width ||
+++        orig_height_ != expected_orig_height ||
+++        output_width_ != expected_output_width ||
+++        output_height_ != expected_output_height ||
+++        common_.cinfo.num_components != expected_comps ||
+++        scale_denom_ != expected_scale_denom ||
+++        scanlines_are_bgr_ != expected_bgr) {
+++      jpeg_common_destroy_decompress(&common_);
+++      decompress_created_ = false;
+++      started_ = false;
+++      return false;
+++    }
+++  }
+++
++   // `CreateImpl()` validated `scale_denom_` and, for non-MCU-aligned images,
++   // reset it to 1 in `InitDecode()` (called from `CreateImpl()`, and again just
++   // above when re-decoding), so it is safe to use as-is here.
++   common_.cinfo.scale_denom = scale_denom_;
++-  output_width_ = ScaledJpegSize(orig_width_, scale_denom_);
++-  output_height_ = ScaledJpegSize(orig_height_, scale_denom_);
++   if (!jpeg_common_start_decompress(&common_)) {
++     jpeg_common_destroy_decompress(&common_);
++-    return false;
++-  }
++-  // `CalcPitch()` sized the scanline buffer for `output_width_` columns,
++-  // so libjpeg must not produce more than that per scanline.
++-  CHECK_LE(static_cast<int>(common_.cinfo.output_width), output_width_);
+++    decompress_created_ = false;
+++    started_ = false;
+++    return false;
+++  }
+++
+++  // Ensure libjpeg does not produce more data than `scanline_buf_` can hold.
+++  FX_SAFE_SIZE_T scanline_bytes = common_.cinfo.output_width;
+++  scanline_bytes *= common_.cinfo.out_color_components;
+++  if (!scanline_bytes.IsValid() ||
+++      scanline_bytes.ValueOrDie() > scanline_buf_.size() ||
+++      static_cast<int>(common_.cinfo.output_width) > output_width_) {
+++    jpeg_common_destroy_decompress(&common_);
+++    decompress_created_ = false;
+++    started_ = false;
+++    return false;
+++  }
+++
++   started_ = true;
++   return true;
++ }
