@@ -1,0 +1,36 @@
+Description: Include upstream PDFium AGG renderer security fix
+Origin: upstream, https://pdfium.googlesource.com/pdfium.git/+/58e11305710a506ce3369581662eeb14440639cf
+Bug: https://www.cve.org/CVERecord?id=CVE-2026-110155
+Forwarded: not-needed
+
+--- a/external/pdfium/UnpackedTarball_pdfium.mk
++++ b/external/pdfium/UnpackedTarball_pdfium.mk
+@@ -34,6 +34,7 @@
+ pdfium_patches += ofz451333752.patch
+ # Hide bundled FreeType symbols
+ pdfium_patches += freetype-hidden-visibility.patch
++pdfium_patches += cve-2026-110155-agg.patch
+ 
+ $(eval $(call gb_UnpackedTarball_UnpackedTarball,pdfium))
+ 
+--- /dev/null
++++ b/external/pdfium/cve-2026-110155-agg.patch
+@@ -0,0 +1,18 @@
++--- third_party/agg23/agg_rasterizer_scanline_aa.cpp
+++++ third_party/agg23/agg_rasterizer_scanline_aa.cpp
++@@ -101,13 +101,13 @@
++     m_max_y(-0x7FFFFFFF),
++     m_sorted(false)
++ {
++-    m_cur_cell.set(0x7FFF, 0x7FFF, 0, 0);
+++    m_cur_cell.set(0x7FFFFFFF, 0x7FFFFFFF, 0, 0);
++ }
++ void outline_aa::reset()
++ {
++     m_num_cells = 0;
++     m_cur_block = 0;
++-    m_cur_cell.set(0x7FFF, 0x7FFF, 0, 0);
+++    m_cur_cell.set(0x7FFFFFFF, 0x7FFFFFFF, 0, 0);
++     m_sorted = false;
++     m_min_x =  0x7FFFFFFF;
++     m_min_y =  0x7FFFFFFF;
